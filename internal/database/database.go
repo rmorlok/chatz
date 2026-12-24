@@ -64,15 +64,15 @@ func Migrate(ctx context.Context, cfg config.Database) error {
 		return err
 	}
 	defer db.Close()
-	// A stack from before the operator role existed still has a valid owner
-	// login. Stop before applying the one-time grants if it needs bootstrap.
-	if cfg.User == "chatz_migrate" {
-		var provisioned bool
-		err := db.QueryRowContext(ctx, `SELECT has_schema_privilege(
-			'chatz_operator', 'chatz_migrations', 'USAGE')`).Scan(&provisioned)
-		if err != nil || !provisioned {
-			return errors.New("provision the chatz_operator role before migrating, rerun scripts/bootstrap.sh for local development")
-		}
+	// The account migration grants access to these fixed role names only once,
+	// and skips any that are missing. Require both before applying anything.
+	// Either function argument raises an error if it does not exist.
+	var provisioned bool
+	err = db.QueryRowContext(ctx, `SELECT
+		has_schema_privilege('chatz', 'chatz_migrations', 'USAGE') AND
+		has_schema_privilege('chatz_operator', 'chatz_migrations', 'USAGE')`).Scan(&provisioned)
+	if err != nil || !provisioned {
+		return errors.New("provision the chatz and chatz_operator roles before migrating, apply dev/postgres.sql or rerun scripts/bootstrap.sh for local development")
 	}
 	return migrations.Apply(ctx, db, migrations.Files)
 }

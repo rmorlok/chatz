@@ -83,7 +83,8 @@ chatz_users revoke usr_K9mZ3pQ7bR5xV2nL
 
 Revoking an unused invitation cancels just that link. Once redeemed, revoke
 the user instead. Disabling a user invalidates every session and any other
-pending invitations to the same address. Repeating the command is safe.
+pending invitations to the same address. Repeating the command is safe
+and also cancels invitations issued to that address since.
 The issuer and subject remain bound to the disabled account.
 
 The local `publicOrigin` is `http://chatz.local.test:5173`. Set it to the

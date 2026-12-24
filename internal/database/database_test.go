@@ -93,8 +93,27 @@ func TestFreshSchemaAndPrivileges(t *testing.T) {
 	var absent bool
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT to_regnamespace('chatz_migrations') IS NULL").Scan(&absent))
 	require.True(t, absent, "runtime startup must never perform DDL")
+
+	// Refuse to migrate until both roles are provisioned, whatever the owner
+	// is called. The account migration cannot apply its grants a second time.
+	require.ErrorContains(t, Migrate(ctx, cfg), "chatz_operator")
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT to_regnamespace('chatz_migrations') IS NULL").Scan(&absent))
+	require.True(t, absent, "a refused migration must not change the schema")
+	dbtest.ProvisionRoles(t)
+	_, err = db.ExecContext(ctx, `CREATE SCHEMA chatz_migrations;
+		GRANT USAGE ON SCHEMA chatz_migrations TO chatz_operator`)
+	require.NoError(t, err)
+	require.ErrorContains(t, Migrate(ctx, cfg), "provision the chatz and chatz_operator roles")
+	_, err = db.ExecContext(ctx, "GRANT USAGE ON SCHEMA chatz_migrations TO chatz")
+	require.NoError(t, err)
 	require.NoError(t, Migrate(ctx, cfg))
 	require.NoError(t, Migrate(ctx, cfg))
+	var operatorInvites, runtimeInvites bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+		has_column_privilege('chatz_operator', 'invitations', 'token_digest', 'INSERT'),
+		has_any_column_privilege('chatz', 'invitations', 'INSERT')`).Scan(&operatorInvites, &runtimeInvites))
+	require.True(t, operatorInvites)
+	require.False(t, runtimeInvites)
 	require.NoError(t, migrations.Check(ctx, db))
 	_, err = Open(ctx, cfg)
 	require.ErrorContains(t, err, "read-only")

@@ -283,9 +283,21 @@ func TestDisableAccount(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = a.FinishLogin(ctx, claim(t, a, proof), testIdentity(), time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
+	before, err := a.ListUsers(ctx)
+	require.NoError(t, err)
+
+	// Repeating the revocation closes invitations issued since the first one,
+	// even for a different identity. It must not alter the disabled account.
+	pending = claim(t, a, proof)
+	require.NoError(t, a.RevokeUser(ctx, first.UserID))
+	_, err = a.BeginLogin(ctx, testRequest(proof))
+	require.ErrorIs(t, err, ErrAccessDenied)
+	_, _, err = a.FinishLogin(ctx, pending, other, time.Hour, time.Hour)
+	require.ErrorIs(t, err, ErrAccessDenied)
 	require.NoError(t, a.RevokeInvitation(ctx, retry.ID))
 	users, err := a.ListUsers(ctx)
 	require.NoError(t, err)
+	require.Equal(t, before, users)
 	require.Len(t, users, 1)
 	require.NotNil(t, users[0].DisabledAt)
 	require.Equal(t, first.AccessEpoch+1, users[0].AccessEpoch)

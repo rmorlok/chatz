@@ -44,9 +44,10 @@ read access to `chatz_migrations.schema_migrations`. Startup rejects a role that
 can change migration records. Never supply owner or operator credentials to
 either service.
 
-Provision the `chatz` and `chatz_operator` roles before applying the account
-migration. It replaces the runtime's default table grants with specific
-permissions. Only the [operator CLI](local-stack.md#operator-access) uses
+Provision the `chatz` and `chatz_operator` roles before migrating. The names are
+fixed, and `chatz migrate` stops without changes if either role is missing or
+lacks access to the `chatz_migrations` schema. The account migration replaces
+the runtime's default table grants with specific permissions. Only the [operator CLI](local-stack.md#operator-access) uses
 `chatz_operator`. It can insert invitations, list accounts and revoke access.
 It cannot read invitation or session digests, identities or login transactions.
 

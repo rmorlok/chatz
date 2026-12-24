@@ -132,7 +132,8 @@ func (a *Accounts) RevokeInvitation(ctx context.Context, invitationID id.ID) err
 }
 
 // RevokeUser serializes with session issuance at the user row. Keep identities
-// bound and close any other invitations outstanding for this address.
+// bound and close any other invitations outstanding for this address. Repeating
+// it closes invitations issued since, without advancing the epoch again.
 func (a *Accounts) RevokeUser(ctx context.Context, userID id.ID) error {
 	if err := userID.ValidatePrefix(id.PrefixUser); err != nil {
 		return err
@@ -146,14 +147,16 @@ func (a *Accounts) RevokeUser(ctx context.Context, userID id.ID) error {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
-		if err != nil || disabled {
+		if err != nil {
 			return err
 		}
 		now := a.timestamp()
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE users SET disabled_at = $2, access_epoch = access_epoch + 1 WHERE id = $1`,
-			userID, now); err != nil {
-			return err
+		if !disabled {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE users SET disabled_at = $2, access_epoch = access_epoch + 1 WHERE id = $1`,
+				userID, now); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`,
