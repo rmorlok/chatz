@@ -1,0 +1,106 @@
+// Package service owns the lifecycle of API and worker processes.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rmorlok/chatz/internal/config"
+	"github.com/rmorlok/chatz/web"
+)
+
+type endpoint struct {
+	name   string
+	server *http.Server
+}
+
+func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint {
+	return endpoint{name, &http.Server{
+		Addr:              string(addr),
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// net/http diagnostics may contain raw request lines.
+		ErrorLog: log.New(io.Discard, "", 0),
+	}}
+}
+
+func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func() time.Time) error {
+	var ready atomic.Bool
+	var endpoints []endpoint
+	if cfg.API != nil {
+		endpoints = append(endpoints,
+			newEndpoint("api", cfg.API.Address, router(logger, now, web.Handler())),
+			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready)))
+	}
+	if cfg.Worker != nil {
+		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready)))
+	}
+	return serve(ctx, logger, endpoints, &ready, net.Listen)
+}
+
+// Bind everything before admitting requests. A bind or serving failure in
+// either role tears down the entire process, just like SIGTERM.
+func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready *atomic.Bool,
+	listen func(string, string) (net.Listener, error)) error {
+	listeners := make([]net.Listener, len(endpoints))
+	for i, ep := range endpoints {
+		ln, err := listen("tcp", ep.server.Addr)
+		if err != nil {
+			for _, l := range listeners[:i] {
+				_ = l.Close()
+			}
+			return fmt.Errorf("cannot bind %s listener, check its configured address and port", ep.name)
+		}
+		listeners[i] = ln
+	}
+
+	exits := make(chan error, len(endpoints))
+	for i, ep := range endpoints {
+		go func() {
+			err := ep.server.Serve(listeners[i])
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				exits <- fmt.Errorf("%s listener failed", ep.name)
+				return
+			}
+			exits <- nil
+		}()
+		logger.Info("listening", "component", ep.name)
+	}
+	ready.Store(true)
+
+	var failure error
+	select {
+	case <-ctx.Done():
+	case failure = <-exits:
+	}
+	ready.Store(false)
+	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, ep := range endpoints {
+		wg.Go(func() {
+			if ep.server.Shutdown(drain) != nil {
+				_ = ep.server.Close()
+			}
+		})
+	}
+	wg.Wait()
+	if failure != nil {
+		return failure
+	}
+	if err := drain.Err(); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	logger.Info("shutdown complete")
+	return nil
+}
