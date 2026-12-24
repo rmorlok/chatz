@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Settings",
+  "$defs": {
+    "APISettings": {
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Value"
+        },
+        "healthAddress": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "AuthProxy": {
+      "properties": {
+        "marketplaceUrl": {
+          "$ref": "#/$defs/Value"
+        },
+        "signingKey": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "marketplaceUrl",
+        "signingKey"
+      ]
+    },
+    "Database": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "postgres"
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/Value"
+        },
+        "database": {
+          "$ref": "#/$defs/Value"
+        },
+        "user": {
+          "$ref": "#/$defs/Value"
+        },
+        "password": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "host",
+        "database",
+        "user",
+        "password"
+      ]
+    },
+    "Inspector": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "enabled"
+      ]
+    },
+    "Model": {
+      "properties": {
+        "apiKey": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "apiKey"
+      ]
+    },
+    "OIDC": {
+      "properties": {
+        "issuer": {
+          "$ref": "#/$defs/Value"
+        },
+        "clientId": {
+          "$ref": "#/$defs/Value"
+        },
+        "clientSecret": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "issuer",
+        "clientId",
+        "clientSecret"
+      ]
+    },
+    "Redis": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "redis"
+          ]
+        },
+        "address": {
+          "$ref": "#/$defs/Value"
+        },
+        "password": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "address"
+      ]
+    },
+    "Settings": {
+      "properties": {
+        "localDevelopment": {
+          "type": "boolean"
+        },
+        "api": {
+          "$ref": "#/$defs/APISettings"
+        },
+        "worker": {
+          "$ref": "#/$defs/WorkerSettings"
+        },
+        "database": {
+          "$ref": "#/$defs/Database"
+        },
+        "redis": {
+          "$ref": "#/$defs/Redis"
+        },
+        "temporal": {
+          "$ref": "#/$defs/Temporal"
+        },
+        "oidc": {
+          "$ref": "#/$defs/OIDC"
+        },
+        "authProxy": {
+          "$ref": "#/$defs/AuthProxy"
+        },
+        "model": {
+          "$ref": "#/$defs/Model"
+        },
+        "inspector": {
+          "$ref": "#/$defs/Inspector"
+        },
+        "telemetry": {
+          "$ref": "#/$defs/Telemetry"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Telemetry": {
+      "properties": {
+        "exporter": {
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "endpoint"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "exporter"
+      ]
+    },
+    "Temporal": {
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Value"
+        },
+        "namespace": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "address",
+        "namespace"
+      ]
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "envVar": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "default": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "envVar"
+          ]
+        },
+        {
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "path"
+          ]
+        }
+      ]
+    },
+    "WorkerSettings": {
+      "properties": {
+        "healthAddress": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "title": "Chatz service configuration"
+}

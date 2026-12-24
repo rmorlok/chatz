@@ -1,0 +1,70 @@
+package service
+
+import (
+	"crypto/rand"
+	"io"
+	"log/slog"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+// NewLogger admits only operational fields. Use constant log messages, never
+// raw request data, config values or arbitrary error text.
+func NewLogger(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 {
+				switch a.Key {
+				case slog.TimeKey, slog.LevelKey, slog.MessageKey,
+					"component", "request_id", "route", "status", "elapsed_ms":
+					return a
+				}
+			}
+			return slog.Attr{}
+		},
+	}))
+}
+
+const requestID = "X-Request-ID"
+
+func router(logger *slog.Logger, now func() time.Time, fallback http.Handler) *gin.Engine {
+	r := gin.New()
+	r.RedirectTrailingSlash = false
+	_ = r.SetTrustedProxies(nil)
+	// Gin's default access and recovery middleware can log URLs and headers.
+	r.Use(func(c *gin.Context) {
+		start := now()
+		id := rand.Text()
+		c.Header(requestID, id)
+		c.Set(requestID, id)
+		defer func() {
+			if recover() != nil {
+				c.AbortWithStatus(http.StatusInternalServerError)
+			}
+			// FullPath is a registered template or empty for unmatched routes.
+			logger.Info("request", "request_id", id, "route", c.FullPath(),
+				"status", c.Writer.Status(), "elapsed_ms", now().Sub(start).Milliseconds())
+		}()
+		c.Next()
+	})
+	r.NoRoute(gin.WrapH(fallback))
+	return r
+}
+
+func probes(ready *atomic.Bool) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
