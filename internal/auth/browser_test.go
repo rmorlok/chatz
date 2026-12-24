@@ -272,9 +272,33 @@ func TestOriginCSRFAndReturnPath(t *testing.T) {
 	f.redirect(f.authorize(f.invite(), "/chat"), "/chat")
 	next, _ := f.bootstrap()
 	check("/auth/logout", next)
+	check("/auth/activity", next)
 	check("/api/write", next)
 	f.request("POST", "/api/write", testOrigin, csrf, "{}", 403)
 	f.request("POST", "/api/write", testOrigin, next, "{}", 204)
+}
+
+func TestNavigationExtendsIdleExpiryButPassiveChecksDoNot(t *testing.T) {
+	f := newLoginTest(t)
+	f.request("POST", "/auth/activity", testOrigin, "", "", 401)
+	f.redirect(f.authorize(f.invite(), "/chat"), "/chat")
+	csrf, user := f.bootstrap()
+	require.NotEmpty(t, user)
+
+	// Navigate just before the original idle deadline. The session remains
+	// valid past it, even when the UI is served separately by Vite.
+	f.now = f.now.Add(idleLifetime - time.Minute)
+	f.request("POST", "/auth/activity", testOrigin, csrf, "", 204)
+	f.now = f.now.Add(idleLifetime - time.Minute)
+	_, active := f.bootstrap()
+	require.Equal(t, user, active)
+	f.request("POST", "/auth/activity", testOrigin, "wrong", "", 403)
+
+	// Neither the passive GET nor the rejected POST renewed the session.
+	f.now = f.now.Add(time.Minute)
+	f.request("POST", "/auth/activity", testOrigin, csrf, "", 401)
+	_, expired := f.bootstrap()
+	require.Empty(t, expired)
 }
 
 func TestOpenStreamLosesAccess(t *testing.T) {

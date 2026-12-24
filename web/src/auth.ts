@@ -31,6 +31,14 @@ const request = {
   redirect: 'error',
 } as const
 
+// WebKit sends Origin: null for same-origin POSTs under the page's
+// no-referrer policy. Keep the exception same-origin and omit the page path.
+const mutation = {
+  ...request,
+  method: 'POST',
+  referrerPolicy: 'strict-origin',
+} as const
+
 export type Session = { csrfToken: string; userId?: string }
 
 export async function readSession(signal: AbortSignal): Promise<Session> {
@@ -46,6 +54,18 @@ export async function readSession(signal: AbortSignal): Promise<Session> {
   }
   if (session.userId) invite = undefined
   return session
+}
+
+export async function recordNavigation(csrfToken: string, signal: AbortSignal) {
+  const res = await fetch('/auth/activity', {
+    ...mutation,
+    headers: { 'X-CSRF-Token': csrfToken },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  })
+  // A stale tab may now have a different account or no session at all.
+  if (res.status === 401 || res.status === 403) return false
+  if (res.status !== 204) throw new Error('Session check unavailable')
+  return true
 }
 
 function local(host: string) {
@@ -65,16 +85,20 @@ export function authorizationURL(value: unknown): string {
 }
 
 export async function signIn(csrfToken: string, returnTo: string) {
+  const submitted = invite
   const res = await fetch('/auth/login', {
-    ...request,
-    method: 'POST',
+    ...mutation,
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-    body: JSON.stringify({ invite, returnTo }),
+    body: JSON.stringify({ invite: submitted, returnTo }),
     signal: AbortSignal.timeout(15000),
   })
   if (res.status === 403) {
     const problem = await res.json().catch(() => null)
     if (problem?.error === 'invalid_csrf') return 'expired'
+    if (problem?.error === 'login_denied' && submitted && invite === submitted) {
+      invite = undefined
+      return 'invalid-invitation'
+    }
   }
   if (res.status >= 400 && res.status < 500) return 'denied'
   if (res.status !== 200) throw new Error('Sign-in unavailable')
@@ -85,8 +109,7 @@ export async function signIn(csrfToken: string, returnTo: string) {
 
 export async function signOut(csrfToken: string) {
   const res = await fetch('/auth/logout', {
-    ...request,
-    method: 'POST',
+    ...mutation,
     headers: { 'X-CSRF-Token': csrfToken },
     signal: AbortSignal.timeout(15000),
   })

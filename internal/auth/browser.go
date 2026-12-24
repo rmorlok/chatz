@@ -93,6 +93,9 @@ func (b *Browser) Register(r *gin.Engine) {
 	r.GET("/auth/login", b.bootstrap)
 	r.POST("/auth/login", b.login)
 	r.GET("/auth/callback", b.callback)
+	// The guard authenticates navigation and refreshes idle expiry. Passive
+	// bootstrap checks and stream heartbeats must leave that deadline alone.
+	r.POST("/auth/activity", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	r.POST("/auth/logout", b.logout)
 }
 

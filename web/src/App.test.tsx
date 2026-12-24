@@ -10,7 +10,9 @@ afterEach(() => {
 })
 
 function show(path: string, session: unknown) {
-  const fetch = vi.fn().mockResolvedValue(Response.json(session))
+  const fetch = vi.fn(async (url: string) => url === '/auth/activity'
+    ? new Response(null, { status: 204 })
+    : Response.json(session))
   vi.stubGlobal('fetch', fetch)
   render(
     <MemoryRouter initialEntries={[path]}>

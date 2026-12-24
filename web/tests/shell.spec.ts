@@ -3,6 +3,11 @@ import { once } from 'node:events'
 import { expect, test } from '@playwright/test'
 
 const upstream = createServer((req, res) => {
+  if (req.url === '/auth/activity' && req.method === 'POST') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
   if (req.url === '/auth/login' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ csrfToken: 'csrf' }))
@@ -227,10 +232,7 @@ for (const change of ['expired', 'switched']) {
     await page.goto('/chat/cnv_7Ks9mPqR2xvN3bXY')
     await expect(page.getByRole('heading', { name: 'Conversation' })).toBeVisible()
     changed = true
-    await page.evaluate((event) => {
-      if (event === 'expired') window.dispatchEvent(new Event('focus'))
-      else document.dispatchEvent(new Event('visibilitychange'))
-    }, change)
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     await expect(page.getByText('Checking your session…')).toBeVisible()
     await expect(page.getByRole('navigation')).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Conversation' })).toHaveCount(0)
@@ -244,3 +246,94 @@ for (const change of ['expired', 'switched']) {
     }
   })
 }
+
+test('a visible focus check keeps the first sign-out click and the same workspace', async ({ page }) => {
+  let checking = false
+  let signedIn = true
+  let release!: () => void
+  const wait = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/auth/login', async (route) => {
+    if (signedIn && checking) await wait
+    await route.fulfill({ json: { csrfToken: 'csrf', userId: signedIn ? 'usr_K9mZ3pQ7bR5xV2nL' : undefined } })
+  })
+  await page.route('**/auth/logout', (route) => {
+    signedIn = false
+    return route.fulfill({ status: 204 })
+  })
+  const initial = page.waitForResponse('**/auth/activity')
+  await page.goto('/archive')
+  await initial
+  const signOut = page.getByRole('button', { name: 'Sign out' })
+  await expect(signOut).toBeEnabled()
+  const original = await signOut.elementHandle()
+
+  // Reproduce a refocus between pointer down and pointer up. A normal
+  // locator.click() would retry if React detached the original button.
+  await signOut.hover()
+  await page.mouse.down()
+  checking = true
+  const check = page.waitForRequest('**/auth/login')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await check
+  try {
+    await expect(signOut).toBeEnabled()
+    expect(await original.evaluate((button) => button.isConnected)).toBe(true)
+    const logout = page.waitForResponse('**/auth/logout')
+    await page.mouse.up()
+    await logout
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+})
+
+test('navigation reports activity, focus stays passive and an expired session closes the workspace', async ({ page }) => {
+  let expired = false
+  const activity: string[] = []
+  await page.route('**/auth/login', (route) => route.fulfill({
+    json: { csrfToken: 'authenticated', userId: expired ? undefined : 'usr_K9mZ3pQ7bR5xV2nL' },
+  }))
+  await page.route('**/auth/activity', (route) => {
+    const req = route.request()
+    expect(req.method()).toBe('POST')
+    activity.push(req.headers()['x-csrf-token']!)
+    return route.fulfill({ status: expired ? 401 : 204 })
+  })
+  await page.goto('/chat')
+  await expect.poll(() => activity.length).toBe(1)
+  const nav = await page.getByRole('navigation').elementHandle()
+  const check = page.waitForResponse('**/auth/login')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await check
+  await page.getByRole('link', { name: 'Archive' }).click()
+  await expect.poll(() => activity.length).toBe(2)
+  expect(activity).toEqual(['authenticated', 'authenticated'])
+  expect(await nav.evaluate((element) => element.isConnected)).toBe(true)
+
+  expired = true
+  await page.getByRole('link', { name: 'Plugins' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+  await expect(page).toHaveURL('/')
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+})
+
+test('a denied invitation is dropped only for the next explicit sign-in', async ({ page }) => {
+  const bodies: unknown[] = []
+  const provider = 'https://identity.example/authorize'
+  await page.route(provider, (route) => route.fulfill({ body: 'Test identity provider' }))
+  await page.route('**/auth/login', (route) => {
+    if (route.request().method() === 'GET') return route.continue()
+    bodies.push(route.request().postDataJSON())
+    if (bodies.length === 1) return route.fulfill({ status: 403, json: { error: 'login_denied' } })
+    return route.fulfill({ json: { authorizationUrl: provider } })
+  })
+  await page.goto('/?returnTo=%2Farchive#invite=used-invite')
+  const button = page.getByRole('button', { name: 'Sign in' })
+  await button.click()
+  await expect(page.getByRole('alert')).toContainText('select Sign in again')
+  expect(bodies).toEqual([{ invite: 'used-invite', returnTo: '/archive' }])
+  await button.click()
+  await expect(page).toHaveURL(provider)
+  expect(bodies[1]).toEqual({ returnTo: '/archive' })
+})

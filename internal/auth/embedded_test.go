@@ -22,9 +22,16 @@ import (
 	"github.com/rmorlok/chatz/web"
 )
 
-// Run the built React app and API in Chromium with real browser redirects,
-// cookies, signed tokens and an isolated PostgreSQL database.
+// Each browser gets its own issuer, database and single-use invitation.
 func TestEmbeddedLogin(t *testing.T) {
+	for _, browser := range []string{"chromium", "webkit"} {
+		t.Run(browser, func(t *testing.T) {
+			testEmbeddedLogin(t, browser)
+		})
+	}
+}
+
+func testEmbeddedLogin(t *testing.T, browser string) {
 	accounts := database.NewAccounts(dbtest.New(t), time.Now)
 	issuer := newTestIssuer(t)
 	router := gin.New()
@@ -34,7 +41,9 @@ func TestEmbeddedLogin(t *testing.T) {
 	defer app.Close()
 	_, port, err := net.SplitHostPort(app.Listener.Addr().String())
 	require.NoError(t, err)
-	origin := "http://chatz.local.test:" + port
+	// Use a different host from the issuer (127.0.0.1) for cookie isolation
+	// without depending on browser-specific DNS overrides.
+	origin := "http://localhost:" + port
 	callback := origin + "/auth/callback"
 	issuer.Config.Handler.(*http.ServeMux).HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -61,7 +70,7 @@ func TestEmbeddedLogin(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../web/tests/embedded-login.mjs", origin)
+	cmd := exec.CommandContext(ctx, "node", "../../web/tests/embedded-login.mjs", origin, browser)
 	cmd.Stdin = strings.NewReader(secret)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, strings.ReplaceAll(string(output), secret, "[redacted]"))

@@ -90,6 +90,8 @@ signing in, reopen the original link. Enter `alice@example.test` and the
 `FIXTURE_PASSWORD` from `.local/identity/users.env`, then click **Allow access**.
 Check that **Chats** appears. Click **Sign out** and sign in again at
 [the Chatz origin](http://chatz.local.test:5173/) without an invitation.
+If you reopen an invitation you already used, Chatz discards it after the
+first attempt. Select **Sign in** again to use your existing account.
 To exercise a denial, sign in as `uninvited@example.test` in a new private
 window. The provider accepts the password but Chatz denies access.
 
@@ -112,10 +114,11 @@ only on the explicitly local HTTP profile.
 
 The browser has 10 minutes to complete a login. Each successful login rotates
 the session. The session expires after 30 minutes of inactivity or 24 hours
-in total. Signing out invalidates this browser's session. Operator revocation
-invalidates all of the user's sessions. An open event stream checks access
-again before sending each event batch or heartbeat. These checks do not extend
-idle time.
+in total. Navigating between workspace pages renews the idle deadline.
+Returning to a tab or focusing a window rechecks access without renewing it.
+Open event streams also recheck access before each event batch or heartbeat
+without extending idle time. Signing out invalidates this browser's session.
+Operator revocation invalidates all of the user's sessions.
 
 ## Run the standalone browser smoke test
 

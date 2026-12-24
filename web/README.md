@@ -9,8 +9,15 @@ The HTML entry point strips the invitation fragment before React loads. The proo
 stays in memory until the provider redirect or you leave the page. Reopen the
 original invitation if you refresh before signing in. The browser checks `GET /auth/login`
 for session status and a CSRF token. Only an explicit click sends the invitation
-in a same-origin `POST /auth/login`. Login and logout both require the CSRF header.
-The Go API controls access and chooses the identity provider.
+in a same-origin `POST /auth/login`. A rejected invitation is discarded so
+returning users can sign in again. An expired CSRF token keeps the invitation
+available while the page refreshes its token.
+
+Visible workspace navigation reports activity with `POST /auth/activity`.
+Focus and visibility checks use the passive session read. Every POST requires
+the CSRF header and the configured Origin. The page keeps `no-referrer`, while
+same-origin POSTs use `strict-origin` so WebKit sends the Origin without
+including the page path or query in the Referer header.
 
 Safe return paths are `/`, `/chat`, `/archive`, `/plugins` and `/chat/<conversation-id>`.
 Other destinations fall back to `/chat`. A failed login shows a generic error
@@ -41,19 +48,24 @@ starting it.
 From `web/` run
 
 ```sh
-npx playwright install chromium
+npx playwright install chromium webkit
 npm run check
 ```
 
-Use `PLAYWRIGHT_CHANNEL=chrome npm run check` with an existing Chrome installation.
-The check runs TypeScript, Vitest, a production build and Chromium against both Vite
-development and preview. Browser tests use loopback ports 15173 and 14173 with a test
+If Chrome is already installed, run `npx playwright install webkit` and set
+`PLAYWRIGHT_CHANNEL=chrome` for the checks. The channel applies only to Chromium.
+The check runs TypeScript, Vitest and a production build. Playwright exercises
+Vite development and preview in Chromium, plus preview in WebKit.
+Browser tests use loopback ports 15173 and 14173 with a test
 upstream on 19090. These tests simulate login and logout and require no credentials
 or running Chatz processes. They check fragment removal with JavaScript modules
 delayed, denial and retry, safe deep links, logout and unbuffered event delivery.
 
-The Web workflow also runs the embedded application against a signed test
-issuer and a fresh PostgreSQL database. To repeat that check from the repository
+The Web workflow also runs the embedded application in both browsers with a
+signed test issuer and a fresh PostgreSQL database for each browser. It checks
+that the Go API accepts the browser's Origin and CSRF token on sign-in and
+logout. The app uses `localhost` and the issuer uses `127.0.0.1` to keep their
+cookies separate without hosts-file changes. To repeat the check from the repository
 root, build the web bundle and set up the [disposable database](../docs/database.md#repository-code).
 With `CHATZ_TEST_POSTGRES_PORT` and `CHATZ_TEST_POSTGRES_PASSWORD` set, run
 

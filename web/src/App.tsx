@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Archive, ChevronDown, LockKeyhole, LogOut, MessageCircle, MessagesSquare, Plug } from 'lucide-react'
-import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router'
-import { readSession, returnPath, signIn, signOut, type Session } from './auth'
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router'
+import { readSession, recordNavigation, returnPath, signIn, signOut, type Session } from './auth'
 import mark from './chatz.svg'
 import illustration from './conversation.svg'
 
@@ -76,68 +76,87 @@ const unavailable = 'Sign-in is unavailable. Please try again.'
 export function App() {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
+  const navigation = useNavigationType()
   const [locked, setLocked] = useState(false)
   const [session, setSession] = useState<Session>()
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const checking = useRef<AbortController | null>(null)
+  const signedIn = Boolean(session?.userId)
 
-  useEffect(() => {
+  // A late focus response must never overwrite a newer navigation or logout.
+  const checkSession = useEffectEvent(async (activity = false) => {
+    checking.current?.abort()
     const controller = new AbortController()
+    checking.current = controller
     const { signal } = controller
-    readSession(signal).then(
-      (current) => {
-        if (signal.aborted) return
-        if (session?.userId && current.userId !== session.userId) {
-          // Never carry a previous account's conversation URL into a new session.
-          navigate(current.userId ? '/chat' : '/', { replace: true })
-        }
-        if (current.userId) setError('')
-        setSession(current)
-      },
-      () => {
-        if (signal.aborted) return
-        setSession(undefined)
-        setError(unavailable)
-      },
-    ).finally(() => {
+    try {
+      if (activity && session?.userId && await recordNavigation(session.csrfToken, signal)) return
+      const current = await readSession(signal)
+      if (signal.aborted) return
+      if (session?.userId && current.userId !== session.userId) {
+        // Never carry a previous account's conversation URL into a new session.
+        navigate(current.userId ? '/chat' : '/', { replace: true })
+      }
+      if (current.userId) setError('')
+      setSession(current)
+    } catch {
+      if (signal.aborted) return
+      setSession(undefined)
+      setError(unavailable)
+    } finally {
       if (!signal.aborted) {
-        setLocked(false)
+        checking.current = null
+        setLocked(document.hidden)
         setPending(false)
       }
-    })
+    }
+  })
+
+  useEffect(() => {
+    void checkSession()
     // Back/forward cache can restore a previous user's page after logout.
     function restored(event: PageTransitionEvent) {
       if (event.persisted) location.reload()
     }
     window.addEventListener('pageshow', restored)
     return () => {
-      controller.abort()
+      checking.current?.abort()
       window.removeEventListener('pageshow', restored)
     }
   }, [attempt])
 
   useEffect(() => {
-    if (!session?.userId || pending) return
-    // Lock the previous user's view as soon as the tab is hidden. A window
-    // focus event also covers switching accounts in another visible window.
-    function recheck() {
+    // Include direct loads through Vite. Account redirects and passive
+    // rechecks must not keep an idle session alive.
+    if (signedIn && pathname !== '/' && navigation !== 'REPLACE' && !document.hidden) {
+      void checkSession(true)
+    }
+  }, [signedIn, pathname, navigation])
+
+  useEffect(() => {
+    if (!signedIn || pending) return
+    function visibilityChanged() {
       setLocked(true)
-      if (!document.hidden) {
-        setPending(true)
-        setError('')
-        setAttempt((previous) => previous + 1)
-      }
+      if (document.hidden) checking.current?.abort()
+      else void checkSession()
     }
-    document.addEventListener('visibilitychange', recheck)
-    window.addEventListener('focus', recheck)
+    function focused() {
+      // Focus may arrive between pointer down and click. Do not unmount
+      // the visible workspace or disable the control being clicked.
+      if (!document.hidden) void checkSession()
+    }
+    document.addEventListener('visibilitychange', visibilityChanged)
+    window.addEventListener('focus', focused)
     return () => {
-      document.removeEventListener('visibilitychange', recheck)
-      window.removeEventListener('focus', recheck)
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      window.removeEventListener('focus', focused)
     }
-  }, [session?.userId, pending])
+  }, [signedIn, pending])
 
   async function authenticate() {
+    checking.current?.abort()
     setPending(true)
     setError('')
     if (!session) {
@@ -155,6 +174,9 @@ export function App() {
           setSession(undefined)
           setError('This sign-in page expired. Please select Sign in again.')
           setAttempt((previous) => previous + 1)
+        } else if (result === 'invalid-invitation') {
+          setError('This invitation is no longer valid. If you’ve signed in before, select Sign in again. Otherwise, ask for a new invitation.')
+          setPending(false)
         } else if (result === 'denied') {
           setError(denied)
           setPending(false)
@@ -166,7 +188,7 @@ export function App() {
     }
   }
 
-  if (locked) return <main className="missing" aria-busy="true">Checking your session…</main>
+  if (signedIn && locked) return <main className="missing" aria-busy="true">Checking your session…</main>
 
   const callbackError = new URLSearchParams(search).get('error') === 'login' && !pending
     ? denied + ' If this is your first visit, reopen your invitation link.'

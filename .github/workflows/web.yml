@@ -33,12 +33,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npm run check
       - uses: actions/setup-go@v6
         with:
           go-version: 1.27.x
-      - name: Check embedded sign-in with a signed test issuer
+      - name: Check embedded sign-in and logout in Chromium and WebKit
         working-directory: .
         env:
           CHATZ_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
