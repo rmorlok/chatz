@@ -4,6 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
+    <script>
+      // Run synchronously, even when the application bundle is slow to load.
+      function scrubFragment() {
+        if (!location.hash) return
+        const fragment = location.hash.slice(1)
+        history.replaceState(history.state, '', location.href.split('#')[0])
+        const params = new URLSearchParams(fragment)
+        if (params.size === 1 && params.has('invite')) window.chatzInvite = params.get('invite')
+      }
+      scrubFragment()
+      // A link opened on the same page may send popstate before hashchange.
+      window.addEventListener('popstate', scrubFragment)
+      window.addEventListener('hashchange', scrubFragment)
+    </script>
     <link rel="icon" type="image/svg+xml" href="/src/chatz.svg" />
     <title>Chatz</title>
   </head>

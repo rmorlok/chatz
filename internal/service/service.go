@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rmorlok/chatz/internal/auth"
 	"github.com/rmorlok/chatz/internal/config"
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/web"
@@ -36,24 +37,33 @@ func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint 
 }
 
 func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func() time.Time) error {
+	var accounts *database.Accounts
 	if cfg.Database != nil {
 		pool, err := database.Open(ctx, *cfg.Database)
 		if err != nil {
 			return err
 		}
 		defer pool.Close()
+		accounts = database.NewAccounts(pool, now)
 	}
 
 	var ready atomic.Bool
 	var endpoints []endpoint
 	if cfg.API != nil {
+		browser, err := auth.New(ctx, cfg, accounts, now)
+		if err != nil {
+			return err
+		}
+		r := router(logger, now, web.Handler())
+		browser.Register(r)
+
 		clients, err := openClients(ctx, config.API, cfg, logger)
 		if err != nil {
 			return err
 		}
 		defer clients.close()
 		endpoints = append(endpoints,
-			newEndpoint("api", cfg.API.Address, router(logger, now, web.Handler())),
+			newEndpoint("api", cfg.API.Address, r),
 			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
 	}
 	if cfg.Worker != nil {

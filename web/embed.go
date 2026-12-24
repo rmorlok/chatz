@@ -23,7 +23,9 @@ func Handler() http.Handler {
 		}
 		name := r.URL.Path
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-cache")
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		if asset, ok := strings.CutPrefix(name, "/assets/"); ok {
 			if !fs.ValidPath(asset) || strings.Contains(asset, "/") || asset == "." {
 				http.NotFound(w, r)

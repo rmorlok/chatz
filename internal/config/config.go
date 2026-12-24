@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,6 +94,7 @@ type OIDC struct {
 	Issuer       Value `json:"issuer"`
 	ClientID     Value `json:"clientId"`
 	ClientSecret Value `json:"clientSecret"`
+	LoginKey     Value `json:"loginKey"`
 }
 
 type AuthProxy struct {
@@ -152,7 +154,9 @@ func Decode(r io.Reader, role Role) (Settings, error) {
 			delete(raw, key)
 		}
 	case API, Worker, All:
-		delete(raw, "publicOrigin")
+		if _, login := raw["oidc"]; !login || role == Worker {
+			delete(raw, "publicOrigin")
+		}
 		if role == Worker {
 			delete(raw, "api")
 			delete(raw, "oidc")
@@ -215,7 +219,7 @@ func (c Settings) validate() error {
 		if s.Bucket == "" || s.Region == "" || strings.ContainsAny(string(s.Bucket), "/\\") {
 			return errors.New("invalid storage bucket or region")
 		}
-		if s.Endpoint != "" && !c.validURL(s.Endpoint) && !(c.LocalDevelopment && s.Endpoint == "http://seaweedfs:8333") {
+		if s.Endpoint != "" && !c.ValidURL(s.Endpoint) && !(c.LocalDevelopment && s.Endpoint == "http://seaweedfs:8333") {
 			return errors.New("invalid storage.endpoint")
 		}
 		if s.Credentials != nil && (s.Credentials.AccessKey == "" || s.Credentials.SecretKey == "") {
@@ -225,11 +229,23 @@ func (c Settings) validate() error {
 	if c.Temporal != nil && (!validAddress(c.Temporal.Address) || c.Temporal.Namespace == "") {
 		return errors.New("invalid Temporal address or namespace")
 	}
-	if c.AuthProxy != nil && (!c.validURL(c.AuthProxy.MarketplaceURL) || c.AuthProxy.SigningKey == "") {
+	if c.AuthProxy != nil && (!c.ValidURL(c.AuthProxy.MarketplaceURL) || c.AuthProxy.SigningKey == "") {
 		return errors.New("invalid authProxy.marketplaceUrl or missing signing key")
 	}
-	if oidc := c.OIDC; oidc != nil && (!c.validURL(oidc.Issuer) || oidc.ClientID == "" || oidc.ClientSecret == "") {
-		return errors.New("invalid OIDC issuer or missing client credentials")
+	if oidc := c.OIDC; oidc != nil {
+		if c.Database == nil {
+			return errors.New("database configuration is required for OIDC login")
+		}
+		if c.PublicOrigin == "" {
+			return errors.New("publicOrigin is required for OIDC login")
+		}
+		if !c.ValidURL(oidc.Issuer) || oidc.ClientID == "" || oidc.ClientSecret == "" {
+			return errors.New("invalid OIDC issuer or missing client credentials")
+		}
+		key, err := hex.DecodeString(string(oidc.LoginKey))
+		if err != nil || len(key) != 32 || oidc.LoginKey == oidc.ClientSecret {
+			return errors.New("oidc.loginKey must contain 64 hex characters and differ from the client secret")
+		}
 	}
 	if c.Model != nil && c.Model.APIKey == "" {
 		return errors.New("missing model.apiKey")
@@ -247,24 +263,29 @@ func validAddress(v Value) bool {
 }
 
 func (c Settings) validOrigin(v Value) bool {
-	if !c.validURL(v) || strings.Contains(string(v), "#") {
+	if !c.ValidURL(v) {
 		return false
 	}
 	u, _ := url.Parse(string(v))
-	if path := u.EscapedPath(); path != "" && path != "/" {
+	path := u.EscapedPath()
+	return path == "" || path == "/"
+}
+
+// ValidURL checks a service endpoint before using it for configuration or
+// discovery. Only local development permits HTTP on the local test hosts.
+func (c Settings) ValidURL(v Value) bool {
+	u, err := url.Parse(string(v))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(string(v), "#") {
+		return false
+	}
+	if strings.HasSuffix(u.Host, ":") {
 		return false
 	}
 	if u.Port() != "" {
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
-		return err == nil && port > 0
-	}
-	return !strings.HasSuffix(u.Host, ":")
-}
-
-func (c Settings) validURL(v Value) bool {
-	u, err := url.Parse(string(v))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return false
+		if err != nil || port == 0 {
+			return false
+		}
 	}
 	if u.Scheme == "https" {
 		return true

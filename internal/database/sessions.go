@@ -60,7 +60,11 @@ func (a *Accounts) CheckSession(ctx context.Context, token string, idle time.Dur
 
 // RevokeSession logs out only this browser. Repeated logout is harmless.
 func (a *Accounts) RevokeSession(ctx context.Context, token string) error {
-	_, err := a.db.ExecContext(ctx, `UPDATE sessions SET revoked_at = $2
-		WHERE token_digest = $1 AND revoked_at IS NULL`, digest(token), a.timestamp())
+	return revokeSession(ctx, a.db, token, a.timestamp())
+}
+
+func revokeSession(ctx context.Context, db DB, token string, now time.Time) error {
+	_, err := db.ExecContext(ctx, `UPDATE sessions SET revoked_at = $2
+		WHERE token_digest = $1 AND revoked_at IS NULL`, digest(token), now)
 	return err
 }

@@ -2,6 +2,14 @@
 
 Chatz is an invite-only chat application for demonstrating [AuthProxy](https://github.com/rmorlok/authproxy) with Go agents. The first demo pairs resumable chat with the hosted connector Marketplace. Users can connect services. The agent has no access to those connections.
 
+## Try an invited login
+
+Follow the [local sign-in walkthrough](docs/local-identity.md#sign-in-to-chatz)
+to run the test issuer, migrate PostgreSQL, invite a test user and sign in
+through Vite or the embedded Go application. The [operator CLI](docs/local-stack.md#operator-access)
+can also list accounts, cancel unused invitations and disable users.
+Chat, archive and plugin panels are currently placeholders.
+
 ## Run the Go services
 
 Use Go 1.27. From the repository root, start both roles with
@@ -21,15 +29,14 @@ and allow up to ten seconds for in-flight requests to drain.
 | Worker health | `127.0.0.1:8092` | Internal `GET /livez` and `GET /readyz` |
 
 Check startup with `curl -f http://127.0.0.1:8092/readyz`. Keep probe ports
-off the public ingress. Readiness checks include schema compatibility at startup and Redis availability when configured. The worker
-has no task handlers yet. The default Go build returns 404 on the public
-listener until routes or an embedded frontend are supplied.
+off the public ingress. Readiness checks include schema compatibility at
+startup and Redis availability when configured. The worker has no task
+handlers yet. The minimal configuration above starts the listeners with
+private access disabled. To serve the [embedded UI](web/README.md#production-bundle),
+build the web assets first and compile Go with `-tags web`.
 
 For the full local stack, follow the [service setup guide](docs/clients.md).
 It connects the two roles to PostgreSQL, Redis, SeaweedFS and Temporal.
-Use the [operator CLI](docs/local-stack.md#operator-access) to invite users,
-list accounts and revoke access. Browser sign-in follows in
-[#9](https://github.com/rmorlok/chatz/issues/9).
 
 ### Configuration and checks
 
@@ -43,8 +50,8 @@ HTTP for loopback, localhost and `*.local.test`.
 
 The API ignores the worker, Temporal and model sections. The worker ignores the
 API, OIDC, AuthProxy and inspector sections. Each process validates its remaining
-settings before resolving references. The integration sections are optional
-until their corresponding clients are wired.
+settings before resolving references. Browser login requires a database,
+`publicOrigin` and one [configured OIDC issuer](docs/local-identity.md#configure-a-different-provider).
 
 Run `./scripts/check-go.sh` for formatting, module, vet, build, race and schema
 checks. After changing configuration types, regenerate the schema with

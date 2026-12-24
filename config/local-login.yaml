@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=./schema.json
+# Host API with local OIDC. See docs/local-identity.md.
+localDevelopment: true
+publicOrigin: http://chatz.local.test:5173
+api:
+  address: {envVar: CHATZ_API_ADDRESS, default: "127.0.0.1:8090"}
+database:
+  provider: postgres
+  host: 127.0.0.1
+  port: {envVar: CHATZ_POSTGRES_PORT, default: "15432"}
+  database: chatz
+  user: chatz
+  password: {envVar: CHATZ_DB_PASSWORD}
+  sslMode: disable
+oidc:
+  issuer: http://oauth.local.test:8088
+  clientId: chatz
+  clientSecret: {envVar: CHATZ_OIDC_CLIENT_SECRET}
+  loginKey: {envVar: CHATZ_LOGIN_KEY}

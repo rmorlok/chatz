@@ -8,8 +8,7 @@ import './styles.css'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      {/* Only a verified server session can enable the workspace. */}
-      <App signedIn={false} />
+      <App />
     </BrowserRouter>
   </StrictMode>,
 )

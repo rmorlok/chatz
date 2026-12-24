@@ -1,5 +1,7 @@
-import { Archive, ChevronDown, LockKeyhole, MessageCircle, MessagesSquare, Plug } from 'lucide-react'
-import { Link, Navigate, NavLink, Outlet, Route, Routes } from 'react-router'
+import { useEffect, useState } from 'react'
+import { Archive, ChevronDown, LockKeyhole, LogOut, MessageCircle, MessagesSquare, Plug } from 'lucide-react'
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { readSession, returnPath, signIn, signOut, type Session } from './auth'
 import mark from './chatz.svg'
 import illustration from './conversation.svg'
 
@@ -7,7 +9,13 @@ function Brand() {
   return <span className="brand"><img src={mark} alt="" width="32" height="32" />Chatz</span>
 }
 
-function SignIn() {
+type AuthControls = {
+  pending: boolean
+  error: string
+  onClick: () => void
+}
+
+function SignIn({ pending, error, onClick, retry }: AuthControls & { retry: boolean }) {
   return (
     <div className="welcome">
       <header>
@@ -19,8 +27,10 @@ function SignIn() {
         <section aria-labelledby="sign-in">
           <h1 id="sign-in">Sign in to Chatz</h1>
           <p>Use the account that received your invitation.</p>
-          <button disabled aria-describedby="availability">Sign in</button>
-          <p id="availability">Sign-in is not available yet.</p>
+          <button disabled={pending} aria-busy={pending} onClick={onClick}>
+            {retry ? 'Try again' : 'Sign in'}
+          </button>
+          {error && <p role="alert">{error}</p>}
           <details>
             <summary>How do I get access? <ChevronDown size={18} aria-hidden /></summary>
             <p>Ask the person hosting your demo for an invitation. Open the private link they send you to get started.</p>
@@ -31,7 +41,7 @@ function SignIn() {
   )
 }
 
-function Workspace() {
+function Workspace({ pending, error, onClick }: AuthControls) {
   return (
     <div className="workspace">
       <aside>
@@ -41,6 +51,10 @@ function Workspace() {
           <NavLink to="/archive"><Archive size={19} aria-hidden />Archive</NavLink>
           <NavLink to="/plugins"><Plug size={19} aria-hidden />Plugins</NavLink>
         </nav>
+        <button className="sign-out" disabled={pending} aria-busy={pending} onClick={onClick}>
+          <LogOut size={18} aria-hidden />Sign out
+        </button>
+        {error && <p role="alert">{error}</p>}
       </aside>
       <main><Outlet /></main>
     </div>
@@ -56,10 +70,115 @@ function EmptyPanel({ title }: { title: string }) {
   )
 }
 
-export function App({ signedIn }: { signedIn: boolean }) {
+const denied = 'We couldn’t sign you in. Check your invitation and use the invited account.'
+const unavailable = 'Sign-in is unavailable. Please try again.'
+
+export function App() {
+  const { pathname, search } = useLocation()
+  const navigate = useNavigate()
+  const [locked, setLocked] = useState(false)
+  const [session, setSession] = useState<Session>()
+  const [pending, setPending] = useState(true)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    readSession(signal).then(
+      (current) => {
+        if (signal.aborted) return
+        if (session?.userId && current.userId !== session.userId) {
+          // Never carry a previous account's conversation URL into a new session.
+          navigate(current.userId ? '/chat' : '/', { replace: true })
+        }
+        if (current.userId) setError('')
+        setSession(current)
+      },
+      () => {
+        if (signal.aborted) return
+        setSession(undefined)
+        setError(unavailable)
+      },
+    ).finally(() => {
+      if (!signal.aborted) {
+        setLocked(false)
+        setPending(false)
+      }
+    })
+    // Back/forward cache can restore a previous user's page after logout.
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) location.reload()
+    }
+    window.addEventListener('pageshow', restored)
+    return () => {
+      controller.abort()
+      window.removeEventListener('pageshow', restored)
+    }
+  }, [attempt])
+
+  useEffect(() => {
+    if (!session?.userId || pending) return
+    // Lock the previous user's view as soon as the tab is hidden. A window
+    // focus event also covers switching accounts in another visible window.
+    function recheck() {
+      setLocked(true)
+      if (!document.hidden) {
+        setPending(true)
+        setError('')
+        setAttempt((previous) => previous + 1)
+      }
+    }
+    document.addEventListener('visibilitychange', recheck)
+    window.addEventListener('focus', recheck)
+    return () => {
+      document.removeEventListener('visibilitychange', recheck)
+      window.removeEventListener('focus', recheck)
+    }
+  }, [session?.userId, pending])
+
+  async function authenticate() {
+    setPending(true)
+    setError('')
+    if (!session) {
+      setAttempt((previous) => previous + 1)
+      return
+    }
+    try {
+      if (session.userId) {
+        await signOut(session.csrfToken)
+      } else {
+        const result = await signIn(session.csrfToken, returnPath(pathname, search))
+        if (result === 'expired') {
+          // Refresh the anonymous cookie and CSRF token. Keep the invite in
+          // memory and wait for a new click before submitting it again.
+          setSession(undefined)
+          setError('This sign-in page expired. Please select Sign in again.')
+          setAttempt((previous) => previous + 1)
+        } else if (result === 'denied') {
+          setError(denied)
+          setPending(false)
+        }
+      }
+    } catch {
+      setError(session.userId ? 'We couldn’t sign you out. Please try again.' : unavailable)
+      setPending(false)
+    }
+  }
+
+  if (locked) return <main className="missing" aria-busy="true">Checking your session…</main>
+
+  const callbackError = new URLSearchParams(search).get('error') === 'login' && !pending
+    ? denied + ' If this is your first visit, reopen your invitation link.'
+    : ''
+  const shell = session?.userId
+    ? <Workspace key={session.userId} pending={pending} error={error} onClick={authenticate} />
+    : <SignIn pending={pending} retry={!session && !pending} onClick={authenticate}
+        error={error || callbackError} />
+
   return (
     <Routes>
-      <Route element={signedIn ? <Workspace /> : <SignIn />}>
+      <Route element={shell}>
         <Route index element={<Navigate to="/chat" replace />} />
         <Route path="chat" element={<EmptyPanel title="Chats" />} />
         <Route path="chat/:conversationId" element={<EmptyPanel title="Conversation" />} />

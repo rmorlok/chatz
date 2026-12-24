@@ -111,6 +111,9 @@
         },
         "clientSecret": {
           "$ref": "#/$defs/Value"
+        },
+        "loginKey": {
+          "$ref": "#/$defs/Value"
         }
       },
       "additionalProperties": false,
@@ -118,7 +121,8 @@
       "required": [
         "issuer",
         "clientId",
-        "clientSecret"
+        "clientSecret",
+        "loginKey"
       ]
     },
     "Redis": {
