@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .local
+migrations="$PWD/internal/database/migrations/postgres"
 scratch=$(mktemp -d "$PWD/.local/smoke.XXXXXXXX")
 COMPOSE_PROJECT_NAME="chatz-smoke-$(openssl rand -hex 6)"
 export COMPOSE_PROJECT_NAME
@@ -24,19 +25,69 @@ trap cleanup EXIT
 
 ./scripts/bootstrap.sh
 cp -R .local/stack original
+if grep -q '^CHATZ_OPERATOR_PASSWORD=' .local/stack/{chatz,postgres}.env; then
+    echo "Operator password leaked into another credentials file" >&2
+    exit 1
+fi
 # shellcheck disable=SC1091
 source .local/stack/chatz.env
 
-# Force password authentication over TCP. The migration role can create tables
-# and the runtime role can use them without access to Temporal's databases.
-docker compose exec -T postgres sh -ec '
-    export PGPASSWORD="$CHATZ_MIGRATE_PASSWORD"
-    psql -X -h 127.0.0.1 -U chatz_migrate -d chatz -c "CREATE TABLE smoke (id integer)"
-    export PGPASSWORD="$CHATZ_DB_PASSWORD"
-    psql -X -h 127.0.0.1 -U chatz -c "INSERT INTO smoke VALUES (42)"
-    if psql -X -h 127.0.0.1 -U chatz -c "CREATE TABLE forbidden (id integer)" 2>/dev/null; then exit 1; fi
-    if psql -X -h 127.0.0.1 -U chatz -d temporal -c "SELECT 1" 2>/dev/null; then exit 1; fi
-'
+# Authenticate each role over TCP. Use psql inside the container so the smoke
+# test requires neither Go nor a host PostgreSQL client.
+migrate_sql() {
+    docker compose exec -T postgres sh -ec '
+        PGPASSWORD="$CHATZ_MIGRATE_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U chatz_migrate -d chatz
+    '
+}
+runtime_sql() {
+    docker compose exec -T postgres sh -ec '
+        PGPASSWORD="$CHATZ_DB_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U chatz -d "$1"
+    ' sh "${1:-chatz}"
+}
+operator_sql() (
+    # shellcheck disable=SC1091
+    source .local/stack/operator.env
+    export CHATZ_OPERATOR_PASSWORD
+    docker compose exec -T -e CHATZ_OPERATOR_PASSWORD postgres sh -ec '
+        PGPASSWORD="$CHATZ_OPERATOR_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U chatz_operator -d chatz
+    '
+)
+expect_denied() {
+    if "$1" <<< "$2" > denied.log 2>&1 || ! grep -q 'permission denied' denied.log; then
+        echo "Expected a permission denial from $1 for $2" >&2
+        exit 1
+    fi
+}
+
+# Stand in only for the migration driver's bookkeeping. Apply both account
+# schema dependencies under the actual local migration role.
+migrate_sql <<'SQL'
+CREATE TABLE smoke (id integer);
+CREATE TABLE chatz_migrations.unrelated (id integer);
+CREATE TABLE chatz_migrations.schema_migrations (version bigint PRIMARY KEY, dirty boolean NOT NULL);
+INSERT INTO chatz_migrations.schema_migrations VALUES (2, false);
+SQL
+migrate_sql < "$migrations/000001_resource_id.up.sql"
+migrate_sql < "$migrations/000002_accounts.up.sql"
+runtime_sql <<< 'INSERT INTO smoke VALUES (42)'
+expect_denied runtime_sql 'CREATE TABLE forbidden (id integer)'
+if runtime_sql temporal <<< 'SELECT 1' 2>/dev/null; then exit 1; fi
+
+# Only the operator can issue or revoke invitations. The stored digest is
+# synthetic and no bearer token is generated.
+invite="INSERT INTO invitations (id, email, token_digest, created_at, expires_at)
+        VALUES ('inv_A1b2C3d4E5f6G7h8', 'smoke@example.test', sha256('fixture'::bytea), now(), now() + interval '1 hour')"
+expect_denied runtime_sql "$invite"
+operator_sql <<< "$invite"
+operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx 2
+runtime_sql <<< 'SELECT count(*) FROM invitations WHERE revoked_at IS NULL' | grep -qx 1
+expect_denied runtime_sql 'UPDATE invitations SET revoked_at = now()'
+expect_denied runtime_sql 'UPDATE users SET disabled_at = NULL'
+expect_denied operator_sql 'SELECT token_digest FROM invitations'
+expect_denied operator_sql 'SELECT token_digest FROM sessions'
+
+# Simulate a pre-operator volume so the next bootstrap must grant version reads.
+migrate_sql <<< 'REVOKE SELECT ON chatz_migrations.schema_migrations FROM chatz_operator'
 docker compose exec -T redis redis-cli SET smoke 42 | grep -qx OK
 docker compose exec -T redis sh -c 'unset REDISCLI_AUTH; redis-cli ping' | grep -q NOAUTH
 
@@ -58,11 +109,29 @@ if ./scripts/bootstrap.sh > missing.log 2>&1; then
 fi
 grep -q 'Restore .local/stack/' missing.log
 mv .local/backup .local/stack
+mv .local/stack/operator.env .local/backup-operator.env
+if ./scripts/bootstrap.sh > missing-operator.log 2>&1; then
+    echo "Bootstrap attempted to replace a missing operator password" >&2
+    exit 1
+fi
+grep -q 'Restore .local/stack/operator.env' missing-operator.log
+[[ ! -e .local/stack/operator.env ]]
+mv .local/backup-operator.env .local/stack/operator.env
 ./scripts/bootstrap.sh
 diff -qr original .local/stack
-docker compose exec -T postgres sh -ec '
-    PGPASSWORD="$CHATZ_DB_PASSWORD" psql -XAt -h 127.0.0.1 -U chatz -c "SELECT id FROM smoke"
-' | grep -qx 42
+
+operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx 2
+expect_denied operator_sql 'SELECT * FROM smoke'
+expect_denied operator_sql 'SELECT * FROM chatz_migrations.unrelated'
+expect_denied operator_sql 'CREATE TABLE forbidden (id integer)'
+expect_denied operator_sql 'DELETE FROM chatz_migrations.schema_migrations'
+operator_sql <<'SQL' | grep -qx inv_A1b2C3d4E5f6G7h8
+UPDATE invitations SET revoked_at = now()
+WHERE id = 'inv_A1b2C3d4E5f6G7h8' AND consumed_at IS NULL AND revoked_at IS NULL
+RETURNING id;
+SQL
+runtime_sql <<< 'SELECT count(*) FROM invitations WHERE revoked_at IS NOT NULL' | grep -qx 1
+runtime_sql <<< 'SELECT id FROM smoke' | grep -qx 42
 docker compose exec -T redis redis-cli GET smoke | grep -qx 42
 [[ $(s3) == private ]]
 docker compose exec -T temporal temporal operator namespace describe --namespace chatz >/dev/null

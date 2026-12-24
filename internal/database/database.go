@@ -21,6 +21,16 @@ import (
 // Open creates a runtime pool. No startup path may initialize or repair a
 // schema. The caller closes the pool when all consumers have drained.
 func Open(ctx context.Context, cfg config.Database) (*sql.DB, error) {
+	return open(ctx, cfg, false)
+}
+
+// OpenOperator is for offline user administration. Operator credentials must
+// never be used by a long-lived API or worker process.
+func OpenOperator(ctx context.Context, cfg config.Database) (*sql.DB, error) {
+	return open(ctx, cfg, true)
+}
+
+func open(ctx context.Context, cfg config.Database, operator bool) (*sql.DB, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	db, err := connect(ctx, cfg)
@@ -37,6 +47,13 @@ func Open(ctx context.Context, cfg config.Database) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, errors.New("runtime role must have read-only access to the PostgreSQL migration table")
 	}
+	var isOperator bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT FROM pg_roles WHERE rolname = 'chatz_operator' AND pg_has_role(oid, 'USAGE')
+	)`).Scan(&isOperator); err != nil || isOperator != operator {
+		_ = db.Close()
+		return nil, errors.New("database role does not match the command, check runtime and operator credentials")
+	}
 	return db, nil
 }
 
@@ -47,6 +64,16 @@ func Migrate(ctx context.Context, cfg config.Database) error {
 		return err
 	}
 	defer db.Close()
+	// A stack from before the operator role existed still has a valid owner
+	// login. Stop before applying the one-time grants if it needs bootstrap.
+	if cfg.User == "chatz_migrate" {
+		var provisioned bool
+		err := db.QueryRowContext(ctx, `SELECT has_schema_privilege(
+			'chatz_operator', 'chatz_migrations', 'USAGE')`).Scan(&provisioned)
+		if err != nil || !provisioned {
+			return errors.New("provision the chatz_operator role before migrating, rerun scripts/bootstrap.sh for local development")
+		}
+	}
 	return migrations.Apply(ctx, db, migrations.Files)
 }
 

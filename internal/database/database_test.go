@@ -115,6 +115,8 @@ func TestFreshSchemaAndPrivileges(t *testing.T) {
 	runtime, err := Open(ctx, cfg)
 	require.NoError(t, err)
 	defer runtime.Close()
+	_, err = OpenOperator(ctx, cfg)
+	require.ErrorContains(t, err, "operator credentials")
 	require.Equal(t, 3, runtime.Stats().MaxOpenConnections)
 	var at time.Time
 	require.NoError(t, runtime.QueryRowContext(ctx, "INSERT INTO runtime_data VALUES (now()) RETURNING at").Scan(&at))

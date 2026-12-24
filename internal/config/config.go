@@ -19,16 +19,18 @@ import (
 type Role string
 
 const (
-	API     Role = "api"
-	Worker  Role = "worker"
-	All     Role = "all"
-	Migrate Role = "migrate"
+	API      Role = "api"
+	Worker   Role = "worker"
+	All      Role = "all"
+	Migrate  Role = "migrate"
+	Operator Role = "operator"
 )
 
 // Optional integrations are configured as a unit. A service that uses one
 // must require its configuration when that service is enabled.
 type Settings struct {
 	LocalDevelopment bool            `json:"localDevelopment,omitempty"`
+	PublicOrigin     Value           `json:"publicOrigin,omitempty"`
 	API              *APISettings    `json:"api,omitempty"`
 	Worker           *WorkerSettings `json:"worker,omitempty"`
 	Database         *Database       `json:"database,omitempty"`
@@ -136,31 +138,38 @@ func Decode(r io.Reader, role Role) (Settings, error) {
 		return Settings{}, errors.New("expected exactly one YAML document")
 	}
 	cfg := Settings{}
-	if role == Migrate {
+	// Discard inactive sections before validation so a command never reads
+	// another role's secret mounts or environment variables.
+	switch role {
+	case Migrate, Operator:
 		if _, ok := raw["database"]; !ok {
-			return Settings{}, errors.New("database configuration is required for migrations")
+			return Settings{}, errors.New("database configuration is required")
 		}
-		// Never resolve application secrets in a migration job.
-		raw = map[string]any{"database": raw["database"]}
-	} else if role != API && role != Worker && role != All {
+		for key := range raw {
+			if key == "database" || (role == Operator && (key == "localDevelopment" || key == "publicOrigin")) {
+				continue
+			}
+			delete(raw, key)
+		}
+	case API, Worker, All:
+		delete(raw, "publicOrigin")
+		if role == Worker {
+			delete(raw, "api")
+			delete(raw, "oidc")
+			delete(raw, "authProxy")
+			delete(raw, "inspector")
+		} else {
+			cfg.API = &APISettings{Address: "127.0.0.1:8090", HealthAddress: "127.0.0.1:8091"}
+		}
+		if role == API {
+			delete(raw, "worker")
+			delete(raw, "temporal")
+			delete(raw, "model")
+		} else {
+			cfg.Worker = &WorkerSettings{HealthAddress: "127.0.0.1:8092"}
+		}
+	default:
 		return Settings{}, errors.New("invalid service role")
-	}
-	// Drop inactive sections before validation and resolution. In particular
-	// the API must never try to open a worker-only secret mount or vice versa.
-	if role == Worker {
-		delete(raw, "api")
-		delete(raw, "oidc")
-		delete(raw, "authProxy")
-		delete(raw, "inspector")
-	} else if role != Migrate {
-		cfg.API = &APISettings{Address: "127.0.0.1:8090", HealthAddress: "127.0.0.1:8091"}
-	}
-	if role == API {
-		delete(raw, "worker")
-		delete(raw, "temporal")
-		delete(raw, "model")
-	} else if role != Migrate {
-		cfg.Worker = &WorkerSettings{HealthAddress: "127.0.0.1:8092"}
 	}
 	if err := validateShape(raw); err != nil {
 		return Settings{}, err
@@ -179,6 +188,9 @@ func Decode(r io.Reader, role Role) (Settings, error) {
 }
 
 func (c Settings) validate() error {
+	if c.PublicOrigin != "" && !c.validOrigin(c.PublicOrigin) {
+		return errors.New("publicOrigin must be an HTTPS origin, except in isolated local development")
+	}
 	if c.API != nil {
 		if !validAddress(c.API.Address) || !validAddress(c.API.HealthAddress) {
 			return errors.New("api.address and api.healthAddress must be host:port addresses")
@@ -232,6 +244,21 @@ func validAddress(v Value) bool {
 	}
 	_, err = strconv.ParseUint(port, 10, 16)
 	return err == nil
+}
+
+func (c Settings) validOrigin(v Value) bool {
+	if !c.validURL(v) || strings.Contains(string(v), "#") {
+		return false
+	}
+	u, _ := url.Parse(string(v))
+	if path := u.EscapedPath(); path != "" && path != "/" {
+		return false
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		return err == nil && port > 0
+	}
+	return !strings.HasSuffix(u.Host, ":")
 }
 
 func (c Settings) validURL(v Value) bool {

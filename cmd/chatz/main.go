@@ -59,7 +59,7 @@ func command() *cobra.Command {
 		},
 	}
 	migrate.Flags().StringVar(&path, "config", "", "Path to the schema owner's YAML configuration")
-	root.AddCommand(serve, migrate, &cobra.Command{
+	root.AddCommand(serve, migrate, usersCommand(openOperator), &cobra.Command{
 		Use: "schema", Short: "Write the configuration JSON Schema to stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			schema, err := config.Schema()

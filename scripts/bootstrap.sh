@@ -62,6 +62,32 @@ start() {
 }
 
 start postgres redis seaweedfs
-docker compose exec -T postgres psql -X -q -U postgres -v ON_ERROR_STOP=1 < dev/postgres.sql
+# Earlier volumes have no operator. A missing file for an existing login is
+# credential loss, so check the database before generating anything.
+operator_file=.local/stack/operator.env
+if [[ ! -e "$operator_file" ]]; then
+    exists=$(docker compose exec -T postgres psql -XAt -U postgres -c \
+        "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'chatz_operator')")
+    if [[ "$exists" != f ]]; then
+        echo "Restore $operator_file for the existing chatz_operator login." >&2
+        exit 1
+    fi
+    password=$(openssl rand -hex 24)
+    (set -C; printf 'CHATZ_OPERATOR_PASSWORD=%s\n' "$password" > "$operator_file")
+fi
+
+# Pass the password only to the provisioning process, never to the service
+# environment, a command-line argument or the runtime credential file.
+operator_env=$(<"$operator_file")
+if [[ ! "$operator_env" =~ ^CHATZ_OPERATOR_PASSWORD=[0-9a-f]{48}$ ]]; then
+    echo "Invalid $operator_file. Restore the original operator credentials." >&2
+    exit 1
+fi
+CHATZ_OPERATOR_PASSWORD="${operator_env#*=}" \
+    docker compose exec -T -e CHATZ_OPERATOR_PASSWORD postgres sh -ec '
+        : "${CHATZ_OPERATOR_PASSWORD:?}"
+        psql -X -q -U postgres -v ON_ERROR_STOP=1
+        PGPASSWORD="$CHATZ_OPERATOR_PASSWORD" psql -X -h 127.0.0.1 -U chatz_operator -d chatz -c "SELECT 1" >/dev/null
+    ' < dev/postgres.sql
 start temporal temporal-ui
 echo 'Chatz dependencies are ready. See docs/local-stack.md for endpoints and credentials.'

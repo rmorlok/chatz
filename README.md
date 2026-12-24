@@ -27,6 +27,9 @@ listener until routes or an embedded frontend are supplied.
 
 For the full local stack, follow the [service setup guide](docs/clients.md).
 It connects the two roles to PostgreSQL, Redis, SeaweedFS and Temporal.
+Use the [operator CLI](docs/local-stack.md#operator-access) to invite users,
+list accounts and revoke access. Browser sign-in follows in
+[#9](https://github.com/rmorlok/chatz/issues/9).
 
 ### Configuration and checks
 

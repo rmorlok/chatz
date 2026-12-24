@@ -2,9 +2,9 @@
 
 ## Local setup
 
-Run [bootstrap](local-stack.md) to provision the database, runtime and schema
-owner roles. Re-run bootstrap once for a stack created before the migration
-schema was introduced. It preserves existing passwords and data.
+Run [bootstrap](local-stack.md) to provision the database, runtime, schema
+owner and operator roles. Rerun bootstrap before migrating an older stack.
+It preserves existing passwords and data.
 
 Run the migration command from the repository root in Bash. The subshell loads
 the owner password without exporting the other administrative credentials.
@@ -36,12 +36,19 @@ database settings.
 
 ## Permissions and upgrades
 
-Use separate secrets for the migration job and each runtime. Apply the grants
+Use separate secrets for the migration job, operator CLI and runtime. Apply the grants
 in [dev/postgres.sql](../dev/postgres.sql) before the first migration. The
 schema owner creates objects in `public` and owns the dedicated
 `chatz_migrations` schema. Grant runtime roles DML on application tables and
 read access to `chatz_migrations.schema_migrations`. Startup rejects a role that
-can change migration records. Never supply owner credentials to either service.
+can change migration records. Never supply owner or operator credentials to
+either service.
+
+Provision the `chatz` and `chatz_operator` roles before applying the account
+migration. It replaces the runtime's default table grants with specific
+permissions. Only the [operator CLI](local-stack.md#operator-access) uses
+`chatz_operator`. It can insert invitations, list accounts and revoke access.
+It cannot read invitation or session digests, identities or login transactions.
 
 Use a string or value reference for `database.port` (default `"5432"`).
 The TLS default is `verify-full`. The local profile explicitly disables TLS on
