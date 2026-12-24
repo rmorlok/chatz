@@ -50,12 +50,17 @@ worker: {healthAddress: "127.0.0.1:0"}
 		return err
 	}
 	require.NoError(t, os.WriteFile(path, []byte(cfg+"model: {apiKey: {path: /missing/key}}\n"), 0600))
-	require.NoError(t, run("migrate"))
-	require.NoError(t, run("migrate"))
-	require.NoError(t, os.WriteFile(path, []byte(cfg), 0600))
+	require.ErrorContains(t, run("migrate"), "provision the chatz and chatz_operator roles")
+	dbtest.ProvisionRoles(t)
 	db, err := owner.Connect()
 	require.NoError(t, err)
 	defer db.Close()
+	_, err = db.ExecContext(t.Context(), `CREATE SCHEMA chatz_migrations;
+		GRANT USAGE ON SCHEMA chatz_migrations TO chatz, chatz_operator`)
+	require.NoError(t, err)
+	require.NoError(t, run("migrate"))
+	require.NoError(t, run("migrate"))
+	require.NoError(t, os.WriteFile(path, []byte(cfg), 0600))
 	for _, state := range []struct{ sql, reason string }{
 		{"UPDATE chatz_migrations.schema_migrations SET version = version + 1", "incompatible"},
 		{"UPDATE chatz_migrations.schema_migrations SET dirty = true", "dirty"},

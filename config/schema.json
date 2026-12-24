@@ -148,6 +148,9 @@
         "localDevelopment": {
           "type": "boolean"
         },
+        "publicOrigin": {
+          "$ref": "#/$defs/Value"
+        },
         "api": {
           "$ref": "#/$defs/APISettings"
         },

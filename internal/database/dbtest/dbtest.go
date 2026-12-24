@@ -51,3 +51,24 @@ func New(t testing.TB) *sql.DB {
 	db.SetMaxIdleConns(2)
 	return db
 }
+
+// ProvisionRoles creates the fixed role names that migrations grant access to.
+// Roles belong to the whole disposable server, so they stay in place. Packages
+// test in parallel and may race to create them.
+func ProvisionRoles(t testing.TB) {
+	t.Helper()
+	db, err := Admin(t).Connect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, role := range []string{"chatz", "chatz_operator"} {
+		_, err := db.ExecContext(t.Context(), `DO $$ BEGIN
+			CREATE ROLE `+role+` NOLOGIN;
+		EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+		END $$`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -34,13 +34,64 @@ are unauthenticated, and local transport uses plaintext.
 | --- | --- |
 | Chatz PostgreSQL | Database and runtime role `chatz`, password `CHATZ_DB_PASSWORD` in `chatz.env`. Use `sslmode=disable` locally. |
 | Migrations | Role `chatz_migrate` owns the database. Its `CHATZ_MIGRATE_PASSWORD` is in `postgres.env`. Tables and sequences it creates in `public` default to runtime DML access. Application migrations are separate. |
+| Account administration | Role `chatz_operator`, password `CHATZ_OPERATOR_PASSWORD` in `operator.env`. Account migrations grant specific permissions. The role can read the migration version but cannot modify it, run DDL or read unrelated application tables. |
 | Redis | Use the default user with `CHATZ_REDIS_PASSWORD` from `chatz.env`. Redis persists writes using an append-only file. |
 | SeaweedFS | Use path-style access, region `us-east-1` and bucket `chatz`. The `CHATZ_S3_ACCESS_KEY` and `CHATZ_S3_SECRET_KEY` in `chatz.env` are scoped to this bucket. |
 | Temporal | Namespace `chatz`. The server applies schema updates using the `temporal` and `temporal_visibility` logins for their respective databases. The application only needs the gRPC endpoint and namespace. |
 
 To export runtime credentials for a local command in Bash, run it inside
 a subshell with `set -a` and `source .local/stack/chatz.env`. Keep the
-administrative credentials in `postgres.env` out of application processes.
+migration credentials in `postgres.env` and operator credentials in
+`operator.env` out of application processes.
+
+## Operator access
+
+For an existing stack, rerun `./scripts/bootstrap.sh` **before** applying the
+account migration. Bootstrap adds the separate login and password file
+without changing existing credentials. If the login already exists and its
+file is missing, bootstrap stops. Restore the original `operator.env` instead
+of generating a replacement.
+
+After [running the migration](database.md#local-setup), use the
+[local operator configuration](../config/local-operator.yaml). This Bash
+function limits the credential to a subshell for each invocation.
+
+```bash
+chatz_users() (
+  source .local/stack/operator.env
+  CHATZ_OPERATOR_PASSWORD="$CHATZ_OPERATOR_PASSWORD" \
+    go run ./cmd/chatz users --config config/local-operator.yaml "$@"
+)
+
+chatz_users invite Alice+demo@example.org --ttl 2h
+chatz_users list
+```
+
+An invitation lasts 24 hours unless you pass `--ttl`. The command prints
+an `inv_` ID, UTC expiry and a private link once. Keep the ID for revocation.
+Only a digest of the `#invite=` secret is stored. Avoid recording stdout or
+sharing the link in logs. Chatz sends no email. Browser redemption arrives in
+[#9](https://github.com/rmorlok/chatz/issues/9).
+
+Use the exact case of each ID. Substitute the invitation ID from the command
+or the user ID from `chatz_users list` in these examples.
+
+```bash
+chatz_users revoke inv_Bs89aJaL0ki6Cq2p
+chatz_users revoke usr_K9mZ3pQ7bR5xV2nL
+```
+
+Revoking an unused invitation cancels just that link. Once redeemed, revoke
+the user instead. Disabling a user invalidates every session and any other
+pending invitations to the same address. Repeating the command is safe
+and also cancels invitations issued to that address since.
+The issuer and subject remain bound to the disabled account.
+
+The local `publicOrigin` is `http://chatz.local.test:5173`. Set it to the
+browser-facing HTTPS origin in a deployment. Export `CHATZ_POSTGRES_PORT` if
+the local database uses a nondefault host port. The first login requires a
+verified address matching the invitation. Chatz trims whitespace and lowercases
+the domain while preserving case, dots and plus tags before the `@`.
 
 ## Checks and troubleshooting
 
