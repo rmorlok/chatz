@@ -1,0 +1,39 @@
+public:
+  port: 8080
+  baseUrl: http://marketplace.local.test:8080
+  enableProxy: false
+  static: {}
+api:
+  port: 8081
+adminApi:
+  port: 8082
+worker:
+  healthCheckPort: 8083
+hostApplication:
+  initiateSessionUrl: http://chatz.local.test:5173/auth/marketplace
+database:
+  provider: postgres
+  host: marketplace-db
+  port: 5432
+  user: authproxy
+  password:
+    envVar: POSTGRES_PASSWORD
+  database: authproxy
+  sslmode: disable
+redis:
+  provider: miniredis
+appMetrics:
+  database:
+    provider: sqlite
+    path: /tmp/metrics.db
+  requestEvents:
+    fullRequestRecording: never
+  blobStorage:
+    provider: filesystem
+    path: /tmp/blobs
+systemAuth:
+  jwtSigningKey:
+    publicKey:
+      path: /keys/host.pub
+  globalAesKey:
+    path: /keys/encryption.key

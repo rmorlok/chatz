@@ -1,0 +1,53 @@
+apiVersion: authproxy.net/v1alpha1
+kind: Namespace
+metadata:
+  name: chatz
+  namespace: root
+spec: {}
+---
+apiVersion: authproxy.net/v1alpha1
+kind: Connector
+metadata:
+  namespace: root.chatz
+  name: local-oauth
+  labels:
+    type: local-oauth
+spec:
+  release:
+    desiredState: primary
+  definition:
+    displayName: Local OAuth
+    description: Authorize the isolated test service with a development identity.
+    highlight: Practice a consent flow without third-party credentials.
+    auth:
+      type: OAuth2
+      tokenEndpointAuthMethod: client_secret_basic
+      clientId: chatz-connector
+      clientSecret:
+        envVar: CONNECTOR_SECRET
+      authorization:
+        endpoint: http://oauth.local.test:8088/web/authorize
+        pkce:
+          method: S256
+      token:
+        endpoint: http://oauth.local.test:8088/v1/oauth/tokens
+      scopes:
+        - id: read
+          reason: Read test resources in the local provider.
+---
+apiVersion: authproxy.net/v1alpha1
+kind: Connector
+metadata:
+  namespace: root.chatz
+  name: local-noauth
+  labels:
+    type: local-noauth
+spec:
+  release:
+    desiredState: primary
+  definition:
+    displayName: Local Sample
+    description: Test connection management without OAuth.
+    highlight: Connect with a single click.
+    auth:
+      type: no-auth

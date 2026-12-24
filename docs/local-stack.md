@@ -47,3 +47,7 @@ administrative credentials in `postgres.env` out of application processes.
 - Run `docker compose exec temporal temporal workflow list --namespace chatz` to check the namespace and visibility store.
 - If startup fails, inspect `docker compose ps --all` and `docker compose logs --tail 50 <service>`. Check host ports and credential files before retrying. Restore the original credential files if a volume outlives its checkout.
 - Run `./scripts/test-local-stack.sh` to verify a clean bootstrap, access controls, persistence after container recreation and a forced Redis health-check failure. It needs curl with AWS SigV4 support and uses a temporary Compose project with random loopback ports. It removes only that project's volumes on exit.
+
+## Optional login and connector fixtures
+
+Use the [local identity and Marketplace setup](local-identity.md) to test OIDC and AuthProxy without real provider credentials.
