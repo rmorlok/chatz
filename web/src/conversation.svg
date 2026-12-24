@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 420" fill="none">
+  <defs>
+    <linearGradient id="purple" x2=".9" y2="1">
+      <stop stop-color="#9282ff"/><stop offset="1" stop-color="#4731cc"/>
+    </linearGradient>
+    <linearGradient id="peach" x2=".2" y2="1">
+      <stop stop-color="#ffd9ab"/><stop offset="1" stop-color="#ff967c"/>
+    </linearGradient>
+    <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.4" fill="#c3bce5"/>
+    </pattern>
+  </defs>
+  <circle cx="240" cy="210" r="194" fill="url(#dots)"/>
+  <ellipse cx="240" cy="214" rx="237" ry="98" transform="rotate(-32 240 214)" stroke="#cbc4f0" stroke-width="1.5"/>
+  <circle cx="86" cy="344" r="7" fill="#9985ef"/>
+  <circle cx="406" cy="91" r="7" fill="#ff9373"/>
+  <path fill="url(#purple)" d="M151 79h80a89 89 0 0 1 0 178h-55l-56 40 5-44A89 89 0 0 1 151 79Z"/>
+  <path d="M126 151h126m-126 35h80" stroke="white" stroke-width="13" stroke-linecap="round"/>
+  <path fill="url(#peach)" d="M280 190h63a72 72 0 0 1 20 141l5 40-50-37h-38a72 72 0 0 1 0-144Z"/>
+  <g fill="#5b2b55">
+    <circle cx="267" cy="262" r="10"/><circle cx="311" cy="262" r="10"/><circle cx="355" cy="262" r="10"/>
+  </g>
+  <path d="M345 53q0 34 32 34-32 0-32 34 0-34-32-34 32 0 32-34Z" fill="#6151cf"/>
+  <path d="M55 217q0 21 20 21-20 0-20 21 0-21-20-21 20 0 20-21Z" fill="#ff9272"/>
+</svg>
