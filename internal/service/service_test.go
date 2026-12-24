@@ -26,7 +26,7 @@ func TestBindFailureClosesOtherListeners(t *testing.T) {
 	var ready atomic.Bool
 	endpoints := []endpoint{
 		newEndpoint("api", "127.0.0.1:0", http.NotFoundHandler()),
-		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready)),
+		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 	}
 	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listen)
 	require.ErrorContains(t, err, "worker-health")
@@ -52,8 +52,8 @@ func TestCoordinatedDrain(t *testing.T) {
 	var ready atomic.Bool
 	endpoints := []endpoint{
 		newEndpoint("api", "127.0.0.1:0", slow),
-		newEndpoint("api-health", "127.0.0.1:0", probes(&ready)),
-		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready)),
+		newEndpoint("api-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
+		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 	}
 	var listeners []net.Listener
 	listen := func(network, addr string) (net.Listener, error) {

@@ -21,9 +21,12 @@ and allow up to ten seconds for in-flight requests to drain.
 | Worker health | `127.0.0.1:8092` | Internal `GET /livez` and `GET /readyz` |
 
 Check startup with `curl -f http://127.0.0.1:8092/readyz`. Keep probe ports
-off the public ingress. Readiness currently covers process startup. The worker
+off the public ingress. Readiness checks include schema compatibility at startup and Redis availability when configured. The worker
 has no task handlers yet. The default Go build returns 404 on the public
 listener until routes or an embedded frontend are supplied.
+
+For the full local stack, follow the [service setup guide](docs/clients.md).
+It connects the two roles to PostgreSQL, Redis, SeaweedFS and Temporal.
 
 ### Configuration and checks
 

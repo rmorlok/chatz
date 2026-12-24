@@ -47,12 +47,22 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 	var ready atomic.Bool
 	var endpoints []endpoint
 	if cfg.API != nil {
+		clients, err := openClients(ctx, config.API, cfg, logger)
+		if err != nil {
+			return err
+		}
+		defer clients.close()
 		endpoints = append(endpoints,
 			newEndpoint("api", cfg.API.Address, router(logger, now, web.Handler())),
-			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready)))
+			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
 	}
 	if cfg.Worker != nil {
-		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready)))
+		clients, err := openClients(ctx, config.Worker, cfg, logger)
+		if err != nil {
+			return err
+		}
+		defer clients.close()
+		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready, clients)))
 	}
 	return serve(ctx, logger, endpoints, &ready, net.Listen)
 }
