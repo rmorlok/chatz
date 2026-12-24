@@ -33,6 +33,7 @@ type Settings struct {
 	Worker           *WorkerSettings `json:"worker,omitempty"`
 	Database         *Database       `json:"database,omitempty"`
 	Redis            *Redis          `json:"redis,omitempty"`
+	Storage          *Storage        `json:"storage,omitempty"`
 	Temporal         *Temporal       `json:"temporal,omitempty"`
 	OIDC             *OIDC           `json:"oidc,omitempty"`
 	AuthProxy        *AuthProxy      `json:"authProxy,omitempty"`
@@ -65,6 +66,20 @@ type Redis struct {
 	Provider string `json:"provider" jsonschema:"enum=redis"`
 	Address  Value  `json:"address"`
 	Password Value  `json:"password,omitempty"`
+}
+
+type Storage struct {
+	Provider    string              `json:"provider" jsonschema:"enum=s3"`
+	Bucket      Value               `json:"bucket"`
+	Region      Value               `json:"region"`
+	Endpoint    Value               `json:"endpoint,omitempty"`
+	PathStyle   bool                `json:"pathStyle,omitempty"`
+	Credentials *StorageCredentials `json:"credentials,omitempty"`
+}
+
+type StorageCredentials struct {
+	AccessKey Value `json:"accessKey"`
+	SecretKey Value `json:"secretKey"`
 }
 
 type Temporal struct {
@@ -182,6 +197,17 @@ func (c Settings) validate() error {
 		port, err := strconv.ParseUint(string(db.Port), 10, 16)
 		if err != nil || port == 0 {
 			return errors.New("database.port must be between 1 and 65535")
+		}
+	}
+	if s := c.Storage; s != nil {
+		if s.Bucket == "" || s.Region == "" || strings.ContainsAny(string(s.Bucket), "/\\") {
+			return errors.New("invalid storage bucket or region")
+		}
+		if s.Endpoint != "" && !c.validURL(s.Endpoint) && !(c.LocalDevelopment && s.Endpoint == "http://seaweedfs:8333") {
+			return errors.New("invalid storage.endpoint")
+		}
+		if s.Credentials != nil && (s.Credentials.AccessKey == "" || s.Credentials.SecretKey == "") {
+			return errors.New("storage credentials must be nonempty")
 		}
 	}
 	if c.Temporal != nil && (!validAddress(c.Temporal.Address) || c.Temporal.Namespace == "") {

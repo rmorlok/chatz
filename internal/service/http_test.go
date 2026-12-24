@@ -61,7 +61,7 @@ func TestRequestLogs(t *testing.T) {
 
 func TestProbeReadiness(t *testing.T) {
 	var ready atomic.Bool
-	h := probes(&ready)
+	h := probes(&ready, &roleClients{})
 	status := func(path string) int {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))

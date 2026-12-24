@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=./schema.json
+# For host processes after scripts/bootstrap.sh. See docs/clients.md.
+localDevelopment: true
+database:
+  provider: postgres
+  host: 127.0.0.1
+  port: {envVar: CHATZ_POSTGRES_PORT, default: "15432"}
+  database: chatz
+  user: {envVar: CHATZ_DB_USER, default: chatz}
+  password: {envVar: CHATZ_DB_PASSWORD}
+  sslMode: disable
+redis:
+  provider: redis
+  address: {envVar: CHATZ_REDIS_ADDRESS, default: "127.0.0.1:16379"}
+  password: {envVar: CHATZ_REDIS_PASSWORD}
+storage:
+  provider: s3
+  region: us-east-1
+  bucket: chatz
+  endpoint: {envVar: CHATZ_S3_ENDPOINT, default: "http://127.0.0.1:18333"}
+  pathStyle: true
+  credentials:
+    accessKey: {envVar: CHATZ_S3_ACCESS_KEY}
+    secretKey: {envVar: CHATZ_S3_SECRET_KEY}
+temporal:
+  address: {envVar: CHATZ_TEMPORAL_ADDRESS, default: "127.0.0.1:17233"}
+  namespace: chatz

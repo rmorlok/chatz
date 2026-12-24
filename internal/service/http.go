@@ -54,7 +54,7 @@ func router(logger *slog.Logger, now func() time.Time, fallback http.Handler) *g
 	return r
 }
 
-func probes(ready *atomic.Bool) http.Handler {
+func probes(ready *atomic.Bool, clients *roleClients) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -64,7 +64,16 @@ func probes(ready *atomic.Bool) http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case clients.redis == nil:
+			io.WriteString(w, `{"status":"ready"}`)
+		case clients.degraded.Load():
+			// Loss of the live delivery cache must not evict a healthy API.
+			io.WriteString(w, `{"status":"degraded","redis":"unavailable"}`)
+		default:
+			io.WriteString(w, `{"status":"ready","redis":"connected"}`)
+		}
 	})
 	return mux
 }

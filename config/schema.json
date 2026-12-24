@@ -160,6 +160,9 @@
         "redis": {
           "$ref": "#/$defs/Redis"
         },
+        "storage": {
+          "$ref": "#/$defs/Storage"
+        },
         "temporal": {
           "$ref": "#/$defs/Temporal"
         },
@@ -181,6 +184,54 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "Storage": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "s3"
+          ]
+        },
+        "bucket": {
+          "$ref": "#/$defs/Value"
+        },
+        "region": {
+          "$ref": "#/$defs/Value"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/Value"
+        },
+        "pathStyle": {
+          "type": "boolean"
+        },
+        "credentials": {
+          "$ref": "#/$defs/StorageCredentials"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "bucket",
+        "region"
+      ]
+    },
+    "StorageCredentials": {
+      "properties": {
+        "accessKey": {
+          "$ref": "#/$defs/Value"
+        },
+        "secretKey": {
+          "$ref": "#/$defs/Value"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "accessKey",
+        "secretKey"
+      ]
     },
     "Telemetry": {
       "properties": {
