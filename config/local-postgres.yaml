@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=./schema.json
+localDevelopment: true
+database:
+  provider: postgres
+  host: 127.0.0.1
+  port: {envVar: CHATZ_POSTGRES_PORT, default: "15432"}
+  database: chatz
+  user: {envVar: CHATZ_DB_USER, default: chatz}
+  password: {envVar: CHATZ_DB_PASSWORD}
+  sslMode: disable

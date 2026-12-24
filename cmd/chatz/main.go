@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/rmorlok/chatz/internal/config"
+	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/service"
 )
 
@@ -47,7 +48,18 @@ func command() *cobra.Command {
 			},
 		})
 	}
-	root.AddCommand(serve, &cobra.Command{
+	migrate := &cobra.Command{
+		Use: "migrate", Short: "Apply pending PostgreSQL migrations", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(path, config.Migrate)
+			if err != nil {
+				return err
+			}
+			return database.Migrate(cmd.Context(), *cfg.Database)
+		},
+	}
+	migrate.Flags().StringVar(&path, "config", "", "Path to the schema owner's YAML configuration")
+	root.AddCommand(serve, migrate, &cobra.Command{
 		Use: "schema", Short: "Write the configuration JSON Schema to stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			schema, err := config.Schema()

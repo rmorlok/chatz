@@ -19,9 +19,10 @@ import (
 type Role string
 
 const (
-	API    Role = "api"
-	Worker Role = "worker"
-	All    Role = "all"
+	API     Role = "api"
+	Worker  Role = "worker"
+	All     Role = "all"
+	Migrate Role = "migrate"
 )
 
 // Optional integrations are configured as a unit. A service that uses one
@@ -52,6 +53,9 @@ type WorkerSettings struct {
 type Database struct {
 	Provider string `json:"provider" jsonschema:"enum=postgres"`
 	Host     Value  `json:"host"`
+	Port     Value  `json:"port,omitempty"`
+	SSLMode  string `json:"sslMode,omitempty" jsonschema:"enum=disable,enum=require,enum=verify-ca,enum=verify-full"`
+	MaxOpen  int    `json:"maxOpen,omitempty" jsonschema:"minimum=1"`
 	Database Value  `json:"database"`
 	User     Value  `json:"user"`
 	Password Value  `json:"password"`
@@ -117,7 +121,13 @@ func Decode(r io.Reader, role Role) (Settings, error) {
 		return Settings{}, errors.New("expected exactly one YAML document")
 	}
 	cfg := Settings{}
-	if role != API && role != Worker && role != All {
+	if role == Migrate {
+		if _, ok := raw["database"]; !ok {
+			return Settings{}, errors.New("database configuration is required for migrations")
+		}
+		// Never resolve application secrets in a migration job.
+		raw = map[string]any{"database": raw["database"]}
+	} else if role != API && role != Worker && role != All {
 		return Settings{}, errors.New("invalid service role")
 	}
 	// Drop inactive sections before validation and resolution. In particular
@@ -127,14 +137,14 @@ func Decode(r io.Reader, role Role) (Settings, error) {
 		delete(raw, "oidc")
 		delete(raw, "authProxy")
 		delete(raw, "inspector")
-	} else {
+	} else if role != Migrate {
 		cfg.API = &APISettings{Address: "127.0.0.1:8090", HealthAddress: "127.0.0.1:8091"}
 	}
 	if role == API {
 		delete(raw, "worker")
 		delete(raw, "temporal")
 		delete(raw, "model")
-	} else {
+	} else if role != Migrate {
 		cfg.Worker = &WorkerSettings{HealthAddress: "127.0.0.1:8092"}
 	}
 	if err := validateShape(raw); err != nil {
@@ -167,6 +177,12 @@ func (c Settings) validate() error {
 	}
 	if db := c.Database; db != nil && (db.Host == "" || db.Database == "" || db.User == "" || db.Password == "") {
 		return errors.New("database connection settings must be nonempty")
+	}
+	if db := c.Database; db != nil && db.Port != "" {
+		port, err := strconv.ParseUint(string(db.Port), 10, 16)
+		if err != nil || port == 0 {
+			return errors.New("database.port must be between 1 and 65535")
+		}
 	}
 	if c.Temporal != nil && (!validAddress(c.Temporal.Address) || c.Temporal.Namespace == "") {
 		return errors.New("invalid Temporal address or namespace")

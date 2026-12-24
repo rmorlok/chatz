@@ -1,0 +1,91 @@
+# PostgreSQL
+
+## Local setup
+
+Run [bootstrap](local-stack.md) to provision the database, runtime and schema
+owner roles. Re-run bootstrap once for a stack created before the migration
+schema was introduced. It preserves existing passwords and data.
+
+Run the migration command from the repository root in Bash. The subshell loads
+the owner password without exporting the other administrative credentials.
+
+```bash
+(
+  source .local/stack/postgres.env
+  CHATZ_DB_USER=chatz_migrate CHATZ_DB_PASSWORD="$CHATZ_MIGRATE_PASSWORD" \
+    go run ./cmd/chatz migrate --config config/local-postgres.yaml
+)
+```
+
+Run the application with the runtime role. Use the same `CHATZ_POSTGRES_PORT`
+override as bootstrap if you changed the host port.
+
+```bash
+(
+  source .local/stack/chatz.env
+  CHATZ_DB_PASSWORD="$CHATZ_DB_PASSWORD" \
+    go run ./cmd/chatz serve all --config config/local-postgres.yaml
+)
+```
+
+The API and worker check PostgreSQL before opening any listeners. The
+database-free shell configuration can still serve the UI and probes.
+Any configuration containing a `database` section must connect and pass the
+version check. The `migrate` command requires that section and resolves only
+database settings.
+
+## Permissions and upgrades
+
+Use separate secrets for the migration job and each runtime. Apply the grants
+in [dev/postgres.sql](../dev/postgres.sql) before the first migration. The
+schema owner creates objects in `public` and owns the dedicated
+`chatz_migrations` schema. Grant runtime roles DML on application tables and
+read access to `chatz_migrations.schema_migrations`. Startup rejects a role that
+can change migration records. Never supply owner credentials to either service.
+
+Use a string or value reference for `database.port` (default `"5432"`).
+The TLS default is `verify-full`. The local profile explicitly disables TLS on
+loopback. Budget `database.maxOpen` per process (default 8), including replicas,
+Temporal and operator headroom. The pool retains at most two idle connections.
+
+Add a new numbered `*.up.sql` file in
+[the migration directory](../internal/database/migrations/postgres). Keep
+applied migrations immutable. Run `chatz migrate` with the new image before
+starting its services. Repeating the command at the same version is safe.
+The API and worker require exactly one clean version row matching the newest
+embedded migration.
+
+If startup fails, inspect the version and check the schema owner and grants.
+A dirty version requires an operator to investigate the failed migration,
+verify which changes committed and repair or restore the database before
+retrying. Chatz never forces the version or automatically migrates at startup.
+
+## Repository code
+
+Keep `cols()`, `fields()` and `values()` in the same order as the table
+definition. Pass the `DB` given to a `database.Transaction` callback to each
+repository operation. Use the shared Squirrel builder with dollar placeholders
+and bound values. New resource keys use `public.resource_id`, a domain over
+`text COLLATE "C"`. Validate resource kinds in Go. Store timestamps as
+`timestamptz` and compare instants at PostgreSQL microsecond precision.
+
+After changing the DB interface run `go generate ./internal/database`.
+Use `dbtest.New(t)` to get a fresh migrated database cloned from a cached
+template. Tests create roles and databases on a **disposable** PostgreSQL
+server. They skip locally unless `CHATZ_TEST_POSTGRES_PORT` is set. CI runs
+them with PostgreSQL 16. To run locally on an automatically assigned port,
+use Bash with a running Docker daemon.
+
+```bash
+(
+  set -eu
+  export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+  container=$(docker run -d --rm -e POSTGRES_PASSWORD -p 127.0.0.1::5432 \
+    --tmpfs /var/lib/postgresql/data postgres:16.11-alpine)
+  trap 'docker stop "$container" >/dev/null' EXIT
+  until docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null; do sleep 1; done
+  address=$(docker port "$container" 5432/tcp)
+  CHATZ_TEST_POSTGRES_PORT="${address##*:}" CHATZ_TEST_POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+    ./scripts/check-go.sh
+)
+```

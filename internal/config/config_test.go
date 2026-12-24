@@ -123,3 +123,40 @@ func TestRejectInvalidSettingsWithoutEchoingSecrets(t *testing.T) {
 	_, err = Decode(strings.NewReader("oidc: {}\nauthProxy: {}"), Worker)
 	require.NoError(t, err)
 }
+
+func TestMigrationConfiguration(t *testing.T) {
+	const database = `
+database:
+  provider: postgres
+  host: 127.0.0.1
+  port: {envVar: CHATZ_TEST_PORT}
+  sslMode: disable
+  maxOpen: 3
+  database: chatz
+  user: chatz_migrate
+  password: {envVar: CHATZ_TEST_OWNER_PASSWORD}
+`
+	t.Setenv("CHATZ_TEST_PORT", "25432")
+	t.Setenv("CHATZ_TEST_OWNER_PASSWORD", "owner-password")
+	cfg, err := Decode(strings.NewReader(database+`
+api: {address: invalid}
+redis: {provider: redis, address: {path: /missing/redis}}
+model: {apiKey: {path: /missing/key}}
+authProxy: {signingKey: {path: /missing/signer}}
+`), Migrate)
+	require.NoError(t, err)
+	require.Equal(t, Settings{Database: &Database{
+		Provider: "postgres", Host: "127.0.0.1", Port: "25432", SSLMode: "disable", MaxOpen: 3,
+		Database: "chatz", User: "chatz_migrate", Password: "owner-password",
+	}}, cfg)
+	for _, invalid := range []string{
+		"{}", strings.Replace(database, "disable", "invalid", 1),
+		strings.Replace(database, "maxOpen: 3", "maxOpen: -1", 1),
+	} {
+		_, err := Decode(strings.NewReader(invalid), Migrate)
+		require.Error(t, err)
+	}
+	t.Setenv("CHATZ_TEST_PORT", "65536")
+	_, err = Decode(strings.NewReader(database), Migrate)
+	require.ErrorContains(t, err, "database.port")
+}
