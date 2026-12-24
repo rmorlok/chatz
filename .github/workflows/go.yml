@@ -11,10 +11,27 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2
+        env:
+          POSTGRES_PASSWORD: postgres-ci
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Check format, dependencies, build, tests and configuration schema
+        env:
+          CHATZ_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          CHATZ_TEST_POSTGRES_PASSWORD: postgres-ci
         run: ./scripts/check-go.sh
+      - name: Verify generated database mocks
+        run: |
+          go generate ./internal/database
+          git diff --exit-code -- internal/database/mock

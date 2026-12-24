@@ -41,6 +41,22 @@
         "host": {
           "$ref": "#/$defs/Value"
         },
+        "port": {
+          "$ref": "#/$defs/Value"
+        },
+        "sslMode": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "require",
+            "verify-ca",
+            "verify-full"
+          ]
+        },
+        "maxOpen": {
+          "type": "integer",
+          "minimum": 1
+        },
         "database": {
           "$ref": "#/$defs/Value"
         },

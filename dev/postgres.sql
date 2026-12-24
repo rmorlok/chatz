@@ -32,3 +32,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE chatz_migrate IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO chatz;
 ALTER DEFAULT PRIVILEGES FOR ROLE chatz_migrate IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO chatz;
+
+-- Version metadata belongs to the migrator. The runtime may only read it.
+CREATE SCHEMA IF NOT EXISTS chatz_migrations AUTHORIZATION chatz_migrate;
+GRANT USAGE ON SCHEMA chatz_migrations TO chatz;
+ALTER DEFAULT PRIVILEGES FOR ROLE chatz_migrate IN SCHEMA chatz_migrations
+    GRANT SELECT ON TABLES TO chatz;

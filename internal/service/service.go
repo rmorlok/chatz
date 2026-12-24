@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rmorlok/chatz/internal/config"
+	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/web"
 )
 
@@ -35,6 +36,14 @@ func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint 
 }
 
 func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func() time.Time) error {
+	if cfg.Database != nil {
+		pool, err := database.Open(ctx, *cfg.Database)
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+	}
+
 	var ready atomic.Bool
 	var endpoints []endpoint
 	if cfg.API != nil {
