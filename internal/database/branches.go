@@ -20,14 +20,16 @@ type Branch struct {
 
 type ConversationSnapshot struct {
 	Conversation Conversation
+	Branches     []Branch
 	Branch       Branch
 	Messages     []Message
 }
 
-// Snapshot returns the chosen branch and its history at one event cursor.
+// Snapshot returns all branch heads and the selected history at one event cursor.
 // A URL selection overrides the preference without changing any other tab.
 func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selected id.ID) (ConversationSnapshot, error) {
-	if owner.ValidatePrefix(id.PrefixUser) != nil || conversation.ValidatePrefix(id.PrefixConversation) != nil {
+	if owner.ValidatePrefix(id.PrefixUser) != nil || conversation.ValidatePrefix(id.PrefixConversation) != nil ||
+		(!selected.IsNil() && selected.ValidatePrefix(id.PrefixBranch) != nil) {
 		return ConversationSnapshot{}, ErrInvalidConversation
 	}
 	var snapshot ConversationSnapshot
@@ -41,8 +43,7 @@ func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selec
 		if selected.IsNil() {
 			selected = snapshot.Conversation.LastBranchID
 		}
-		snapshot.Branch, err = readBranch(ctx, tx, owner, conversation, selected, false)
-		if err != nil {
+		if err := snapshot.readBranches(ctx, tx, owner, selected); err != nil {
 			return err
 		}
 		snapshot.Messages, err = history(ctx, tx, snapshot.Branch)
@@ -54,32 +55,54 @@ func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selec
 	return snapshot, nil
 }
 
-// Only read a branch after checking the live conversation in this transaction.
-func readBranch(ctx context.Context, tx DB, owner, conversation, branch id.ID, lock bool) (Branch, error) {
-	if branch.ValidatePrefix(id.PrefixBranch) != nil {
-		return Branch{}, ErrInvalidConversation
+// Only read branches after checking the live conversation in this transaction.
+const branchHeads = `
+	SELECT b.id, b.conversation_id, b.forked_from_id, b.fork_point_message_id,
+	       b.head_message_id, b.revision, b.last_event_seq, COALESCE(v.seen_through, 0)
+	FROM branches b LEFT JOIN branch_views v ON v.user_id = $1
+		AND v.conversation_id = b.conversation_id AND v.branch_id = b.id
+	WHERE b.conversation_id = $2`
+
+func (b *Branch) fields() []any {
+	return []any{&b.ID, &b.ConversationID, &b.ForkedFromID, &b.ForkPointMessageID,
+		&b.HeadMessageID, &b.Revision, &b.LastEventSeq, &b.SeenThrough}
+}
+
+func (s *ConversationSnapshot) readBranches(ctx context.Context, tx DB, owner, selected id.ID) error {
+	rows, err := tx.QueryContext(ctx, branchHeads+" ORDER BY b.created_at, b.id", owner, s.Conversation.ID)
+	if err != nil {
+		return err
 	}
-	query := `
-		SELECT b.id, b.conversation_id, b.forked_from_id, b.fork_point_message_id,
-		       b.head_message_id, b.revision, b.last_event_seq, COALESCE(v.seen_through, 0)
-		FROM branches b LEFT JOIN branch_views v ON v.user_id = $1
-			AND v.conversation_id = b.conversation_id AND v.branch_id = b.id
-		WHERE b.conversation_id = $2 AND b.id = $3`
-	if lock {
-		query += " FOR UPDATE OF b"
+	defer rows.Close()
+	for rows.Next() {
+		var b Branch
+		if err := rows.Scan(b.fields()...); err != nil {
+			return err
+		}
+		s.Branches = append(s.Branches, b)
+		if b.ID == selected {
+			s.Branch = b
+		}
 	}
-	var b Branch
-	err := tx.QueryRowContext(ctx, query, owner, conversation, branch).Scan(
-		&b.ID, &b.ConversationID, &b.ForkedFromID, &b.ForkPointMessageID,
-		&b.HeadMessageID, &b.Revision, &b.LastEventSeq, &b.SeenThrough)
-	return b, conversationError(err)
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if s.Branch.ID.IsNil() {
+		return ErrConversationNotFound
+	}
+	return nil
 }
 
 func (c *Conversations) withBranch(ctx context.Context, owner, conversation, branch id.ID, fn func(DB, Conversation, Branch) error) error {
+	if branch.ValidatePrefix(id.PrefixBranch) != nil {
+		return ErrInvalidConversation
+	}
 	return c.withConversation(ctx, owner, conversation, func(tx DB, current Conversation) error {
-		b, err := readBranch(ctx, tx, owner, conversation, branch, true)
+		var b Branch
+		err := tx.QueryRowContext(ctx, branchHeads+" AND b.id = $3 FOR UPDATE OF b", owner, conversation, branch).
+			Scan(b.fields()...)
 		if err != nil {
-			return err
+			return conversationError(err)
 		}
 		return fn(tx, current, b)
 	})

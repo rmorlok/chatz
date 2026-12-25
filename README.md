@@ -8,7 +8,8 @@ Follow the [local sign-in walkthrough](docs/local-identity.md#sign-in-to-chatz)
 to run the test issuer, migrate PostgreSQL, invite a test user and sign in
 through Vite or the embedded Go application. The [operator CLI](docs/local-stack.md#operator-access)
 can also list accounts, cancel unused invitations and disable users.
-Chat, archive and plugin panels are currently placeholders.
+Use the [conversation API](docs/conversation-api.md) to create, list, resume
+and rename private chats. Chat, archive and plugin panels are still placeholders.
 
 ## Run the Go services
 

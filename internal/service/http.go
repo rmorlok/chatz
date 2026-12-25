@@ -9,6 +9,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/rmorlok/chatz/internal/auth"
+	"github.com/rmorlok/chatz/internal/database"
+	"github.com/rmorlok/chatz/web"
 )
 
 // NewLogger admits only operational fields. Use constant log messages, never
@@ -29,6 +33,16 @@ func NewLogger(out io.Writer) *slog.Logger {
 }
 
 const requestID = "X-Request-ID"
+
+func apiRouter(logger *slog.Logger, now func() time.Time, browser *auth.Browser, conversations *database.Conversations) http.Handler {
+	r := router(logger, now, web.Handler())
+	// Gin captures the active middleware when each route is registered.
+	browser.Register(r)
+	if conversations != nil {
+		registerConversations(r, conversations)
+	}
+	return r
+}
 
 func router(logger *slog.Logger, now func() time.Time, fallback http.Handler) *gin.Engine {
 	r := gin.New()

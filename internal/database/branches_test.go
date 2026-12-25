@@ -1,7 +1,6 @@
 package database
 
 import (
-	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -79,20 +78,22 @@ func TestForkPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.Fork(ctx, owner, fork, failed.ID)
 	require.ErrorIs(t, err, ErrConversationConflict, "a sibling message is not an ancestor")
-	_, err = c.Fork(ctx, owner, fork, prompt.ID)
+	inherited, err := c.Fork(ctx, owner, fork, prompt.ID)
 	require.NoError(t, err, "an inherited message is an ancestor")
 	require.NoError(t, c.SelectBranch(ctx, owner, conversation, fork.ID))
 	original, err := c.Snapshot(ctx, owner, conversation, source.ID)
 	require.NoError(t, err)
 	require.Equal(t, before.Branch, original.Branch)
+	require.ElementsMatch(t, []Branch{source, fork, inherited}, original.Branches)
 	require.Equal(t, before.Messages, original.Messages)
 
-	replayed, err := c.Create(ctx, owner, "chat", sha256.Sum256(nil))
+	replayed, err := c.Create(ctx, owner, "chat", "")
 	require.NoError(t, err)
 	require.Equal(t, source.ID, replayed.BranchID)
 	selected, err := c.Snapshot(ctx, owner, conversation, id.Nil)
 	require.NoError(t, err)
 	require.Equal(t, fork, selected.Branch)
+	require.Equal(t, original.Branches, selected.Branches)
 	require.Len(t, selected.Messages, 2)
 	require.Equal(t, before.Messages[0], selected.Messages[0])
 	require.Equal(t, answer, selected.Messages[1].NewMessage)
@@ -111,7 +112,8 @@ func TestBranchReadMarkers(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.New(t)
 	owner := conversationOwner(t, db)
-	c := NewConversations(db, time.Now)
+	now := time.Now()
+	c := NewConversations(db, func() time.Time { return now })
 	source, err := c.Append(ctx, owner, initialBranch(t, c, owner, "chat"), userMessage("prompt"))
 	require.NoError(t, err)
 	fork, err := c.Fork(ctx, owner, source, source.HeadMessageID)
@@ -137,4 +139,8 @@ func TestBranchReadMarkers(t *testing.T) {
 	other, err := c.Snapshot(ctx, owner, fork.ConversationID, fork.ID)
 	require.NoError(t, err)
 	require.Zero(t, other.Branch.SeenThrough)
+	require.Equal(t, int64(12), other.Branch.LastEventSeq)
+	require.Equal(t, int64(7), selected.Branch.LastEventSeq)
+	require.ElementsMatch(t, []Branch{selected.Branch, other.Branch}, selected.Branches)
+	require.Less(t, selected.Branches[0].ID.String(), selected.Branches[1].ID.String())
 }
