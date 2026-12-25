@@ -33,6 +33,18 @@ for file in provider/oidc.pem host.pem host.pub encryption.key db.env chatz.env 
     fi
 done
 
+# Existing fixtures predate the API's login key. Keep it out of chatz.env,
+# which is passed to the client registration container.
+login_file=.local/identity/login.env
+if [[ ! -e "$login_file" ]]; then
+    login_key=$(openssl rand -hex 32)
+    (set -C; printf 'CHATZ_LOGIN_KEY=%s\n' "$login_key" > "$login_file")
+fi
+if [[ ! $(<"$login_file") =~ ^CHATZ_LOGIN_KEY=[0-9a-fA-F]{64}$ ]]; then
+    echo "Invalid $login_file. Restore the original Chatz login key." >&2
+    exit 1
+fi
+
 CHATZ_FIXTURE_USER="$(id -u):$(id -g)"
 export CHATZ_FIXTURE_USER
 docker compose -f compose.identity.yaml up --wait --wait-timeout 90

@@ -12,6 +12,16 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2
+        env:
+          POSTGRES_PASSWORD: postgres-ci
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 5s --health-retries 20
     defaults:
       run:
         working-directory: web
@@ -23,12 +33,14 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npm run check
       - uses: actions/setup-go@v6
         with:
           go-version: 1.27.x
-          cache: false
-      - name: Check the embedded production bundle
+      - name: Check embedded sign-in and logout in Chromium and WebKit
         working-directory: .
-        run: go test -tags web web/embed.go web/embed_test.go
+        env:
+          CHATZ_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          CHATZ_TEST_POSTGRES_PASSWORD: postgres-ci
+        run: go test -count=1 -tags 'web browser' ./web ./internal/auth -run 'TestBuiltShell|TestEmbeddedLogin'

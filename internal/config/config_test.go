@@ -27,21 +27,31 @@ func TestLoadRoles(t *testing.T) {
 }
 
 func TestIdentityEndpointsRequireHTTPSOutsideLocalDevelopment(t *testing.T) {
-	for _, endpoint := range []string{"http://oauth.local.test:8088", "http://127.0.0.1:8088", "http://marketplace.local.test"} {
-		require.False(t, Settings{}.validURL(Value(endpoint)))
-		require.True(t, Settings{LocalDevelopment: true}.validURL(Value(endpoint)))
+	for _, endpoint := range []string{
+		"http://oauth.local.test:8088", "http://127.0.0.1:8088", "http://marketplace.local.test",
+		"http://localhost/auth", "http://[::1]:8088/token",
+	} {
+		require.False(t, Settings{}.ValidURL(Value(endpoint)))
+		require.True(t, Settings{LocalDevelopment: true}.ValidURL(Value(endpoint)))
 	}
-	for _, endpoint := range []string{"http://example.com", "http://oauth.local.test.example.com", "https://example.com?next=foo", "https://user@example.com"} {
-		require.False(t, Settings{LocalDevelopment: true}.validURL(Value(endpoint)))
+	for _, endpoint := range []string{
+		"http://example.com", "http://oauth.local.test.example.com", "https://example.com?next=foo",
+		"https://user@example.com", "https://example.com:0", "https://example.com:65536",
+		"https://example.com:", "https://example.com#", "https://example.com/oidc#path",
+	} {
+		require.False(t, Settings{LocalDevelopment: true}.ValidURL(Value(endpoint)))
 	}
-	require.True(t, Settings{}.validURL("https://example.com/oidc"))
+	require.True(t, Settings{}.ValidURL("https://example.com/oidc"))
 }
 
 func TestRoleIsolation(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "host.pem")
 	t.Setenv("CHATZ_TEST_CLIENT_SECRET", "client-value")
+	t.Setenv("CHATZ_TEST_LOGIN_KEY", strings.Repeat("ab", 32))
+	t.Setenv("CHATZ_TEST_ORIGIN", "https://chatz.example.com")
 	t.Setenv("CHATZ_TEST_MODEL_KEY", "")
 	text := fmt.Sprintf(`
+publicOrigin: {envVar: CHATZ_TEST_ORIGIN}
 api: {address: "127.0.0.1:9000"}
 worker: {healthAddress: "127.0.0.1:9002"}
 authProxy:
@@ -51,6 +61,7 @@ oidc:
   issuer: https://identity.example.com
   clientId: chatz
   clientSecret: {envVar: CHATZ_TEST_CLIENT_SECRET}
+  loginKey: {envVar: CHATZ_TEST_LOGIN_KEY}
 inspector: {enabled: true}
 model: {apiKey: {envVar: CHATZ_TEST_MODEL_KEY}}
 temporal: {address: "127.0.0.1:17233", namespace: chatz}
@@ -73,6 +84,8 @@ telemetry:
 	require.NoError(t, err)
 	require.Equal(t, Value("test signing key"), api.AuthProxy.SigningKey)
 	require.Equal(t, Value("client-value"), api.OIDC.ClientSecret)
+	require.Equal(t, Value("https://chatz.example.com"), api.PublicOrigin)
+	require.Equal(t, Value(strings.Repeat("ab", 32)), api.OIDC.LoginKey)
 	require.True(t, api.Inspector.Enabled)
 	require.Nil(t, api.Worker)
 	require.Nil(t, api.Temporal)
@@ -85,9 +98,13 @@ telemetry:
 	both, err := load(All)
 	require.NoError(t, err)
 	require.Equal(t, api.AuthProxy, both.AuthProxy)
+	require.Equal(t, api.PublicOrigin, both.PublicOrigin)
+	require.Equal(t, api.OIDC, both.OIDC)
 	require.Equal(t, Value("model-value"), both.Model.APIKey)
 
 	require.NoError(t, os.Remove(key))
+	t.Setenv("CHATZ_TEST_ORIGIN", "")
+	t.Setenv("CHATZ_TEST_LOGIN_KEY", "")
 	worker, err := load(Worker)
 	require.NoError(t, err)
 	require.Equal(t, both.Model, worker.Model)
@@ -96,6 +113,7 @@ telemetry:
 	require.Equal(t, api.Redis, worker.Redis)
 	require.Nil(t, worker.API)
 	require.Nil(t, worker.OIDC)
+	require.Empty(t, worker.PublicOrigin)
 	require.Nil(t, worker.AuthProxy)
 	require.Nil(t, worker.Inspector)
 }

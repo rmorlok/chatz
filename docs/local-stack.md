@@ -70,8 +70,9 @@ chatz_users list
 An invitation lasts 24 hours unless you pass `--ttl`. The command prints
 an `inv_` ID, UTC expiry and a private link once. Keep the ID for revocation.
 Only a digest of the `#invite=` secret is stored. Avoid recording stdout or
-sharing the link in logs. Chatz sends no email. Browser redemption arrives in
-[#9](https://github.com/rmorlok/chatz/issues/9).
+sharing the link in logs. Chatz sends no email. Deliver the link privately
+and have the recipient [sign in](local-identity.md#sign-in-to-chatz) with
+the invited account.
 
 Use the exact case of each ID. Substitute the invitation ID from the command
 or the user ID from `chatz_users list` in these examples.

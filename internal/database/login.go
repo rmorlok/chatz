@@ -11,7 +11,8 @@ import (
 	"github.com/rmorlok/chatz/internal/id"
 )
 
-const loginLifetime = 10 * time.Minute
+// LoginLifetime also bounds the HTTP callback binding cookie.
+const LoginLifetime = 10 * time.Minute
 
 // The OIDC client supplies a fresh binding, nonce, encrypted PKCE verifier and
 // allowlisted return path. Only the digests of browser proofs go to PostgreSQL.
@@ -74,7 +75,7 @@ func (a *Accounts) BeginLogin(ctx context.Context, req LoginRequest) (string, er
 		Columns("id", "state_digest", "browser_binding_digest", "nonce", "protected_verifier",
 			"invite_id", "return_path", "created_at", "expires_at").
 		Values(id.New(id.PrefixLoginTransaction), digest(state), digest(req.BrowserBinding),
-			req.Nonce, req.ProtectedVerifier, invitation, req.ReturnPath, now, now.Add(loginLifetime)).
+			req.Nonce, req.ProtectedVerifier, invitation, req.ReturnPath, now, now.Add(LoginLifetime)).
 		RunWith(a.db).ExecContext(ctx)
 	if err != nil {
 		return "", err
@@ -97,8 +98,9 @@ func (a *Accounts) ConsumeLogin(ctx context.Context, state, binding string) (Log
 }
 
 // FinishLogin accepts only an identity verified by the OIDC client. Binding an
-// identity, spending the invitation and creating the session commit together.
-func (a *Accounts) FinishLogin(ctx context.Context, login Login, identity VerifiedIdentity, idle, lifetime time.Duration) (Session, string, error) {
+// identity, spending the invitation and rotating the session commit together.
+// Pass an empty previousToken for a browser without a session.
+func (a *Accounts) FinishLogin(ctx context.Context, login Login, identity VerifiedIdentity, previousToken string, idle, lifetime time.Duration) (Session, string, error) {
 	if login.id.IsNil() || identity.Issuer == "" || identity.Subject == "" ||
 		idle < time.Microsecond || lifetime < idle {
 		return Session{}, "", ErrAccessDenied
@@ -122,6 +124,11 @@ func (a *Accounts) FinishLogin(ctx context.Context, login Login, identity Verifi
 			return err
 		}
 		now := a.timestamp()
+		if previousToken != "" {
+			if err := revokeSession(ctx, tx, previousToken, now); err != nil {
+				return err
+			}
+		}
 		session.ID = id.New(id.PrefixSession)
 		session.IdleExpiresAt = now.Add(idle).Truncate(time.Microsecond)
 		session.ExpiresAt = now.Add(lifetime).Truncate(time.Microsecond)

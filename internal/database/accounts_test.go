@@ -40,7 +40,7 @@ func enroll(t *testing.T, a *Accounts) (Session, string) {
 	t.Helper()
 	_, proof, err := a.Invite(t.Context(), invitedEmail, time.Hour)
 	require.NoError(t, err)
-	session, token, err := a.FinishLogin(t.Context(), claim(t, a, proof), testIdentity(), time.Hour, 2*time.Hour)
+	session, token, err := a.FinishLogin(t.Context(), claim(t, a, proof), testIdentity(), "", time.Hour, 2*time.Hour)
 	require.NoError(t, err)
 	return session, token
 }
@@ -98,10 +98,10 @@ func TestBrowserBoundLogin(t *testing.T) {
 	require.ErrorIs(t, err, ErrAccessDenied)
 	state, err = a.BeginLogin(ctx, req)
 	require.NoError(t, err)
-	now = now.Add(loginLifetime)
+	now = now.Add(LoginLifetime)
 	_, err = a.ConsumeLogin(ctx, state, req.BrowserBinding)
 	require.ErrorIs(t, err, ErrAccessDenied)
-	_, _, err = a.FinishLogin(ctx, login, testIdentity(), time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, login, testIdentity(), "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	_, err = a.BeginLogin(ctx, req)
 	require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestInvitationEligibility(t *testing.T) {
 		{Issuer: "issuer", Subject: "sub", Email: "alice.demo+one@example.org", EmailVerified: true},
 		{Issuer: "issuer", Subject: "sub", Email: "Alice.Demo@example.org", EmailVerified: true},
 	} {
-		_, token, err := a.FinishLogin(ctx, claim(t, a, proof), identity, time.Hour, time.Hour)
+		_, token, err := a.FinishLogin(ctx, claim(t, a, proof), identity, "", time.Hour, time.Hour)
 		require.ErrorIs(t, err, ErrAccessDenied)
 		require.Empty(t, token)
 	}
@@ -132,7 +132,7 @@ func TestInvitationEligibility(t *testing.T) {
 	}
 	login := claim(t, a, proof)
 	now = inv.ExpiresAt
-	_, _, err = a.FinishLogin(ctx, login, testIdentity(), time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, login, testIdentity(), "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	_, err = a.BeginLogin(ctx, testRequest(proof))
 	require.ErrorIs(t, err, ErrAccessDenied)
@@ -142,7 +142,7 @@ func TestInvitationEligibility(t *testing.T) {
 	login = claim(t, a, proof)
 	require.NoError(t, a.RevokeInvitation(ctx, inv.ID))
 	require.NoError(t, a.RevokeInvitation(ctx, inv.ID))
-	_, _, err = a.FinishLogin(ctx, login, testIdentity(), time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, login, testIdentity(), "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	_, err = a.BeginLogin(ctx, testRequest(proof))
 	require.ErrorIs(t, err, ErrAccessDenied)
@@ -167,7 +167,7 @@ func TestConcurrentRedemption(t *testing.T) {
 			identity := testIdentity()
 			identity.Subject = subject
 			<-start
-			_, _, err := a.FinishLogin(ctx, login, identity, time.Hour, time.Hour)
+			_, _, err := a.FinishLogin(ctx, login, identity, "", time.Hour, time.Hour)
 			results <- err
 		}()
 	}
@@ -202,20 +202,20 @@ func TestSessionsAndIdentity(t *testing.T) {
 	// Matching email or a different issuer is insufficient for returning login.
 	other := testIdentity()
 	other.Subject = "user1"
-	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), other, time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), other, "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	other = testIdentity()
 	other.Issuer += "/different"
-	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), other, time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), other, "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	identity := testIdentity()
 	identity.Email = "changed@example.org"
 	login := claim(t, a, "")
-	second, next, err := a.FinishLogin(ctx, login, identity, time.Hour, 2*time.Hour)
+	second, next, err := a.FinishLogin(ctx, login, identity, "", time.Hour, 2*time.Hour)
 	require.NoError(t, err)
 	require.Equal(t, first.UserID, second.UserID)
 	require.NotEqual(t, first.ID, second.ID)
-	_, _, err = a.FinishLogin(ctx, login, identity, time.Hour, 2*time.Hour)
+	_, _, err = a.FinishLogin(ctx, login, identity, "", time.Hour, 2*time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	require.NoError(t, a.RevokeSession(ctx, next))
 	require.NoError(t, a.RevokeSession(ctx, next))
@@ -233,7 +233,7 @@ func TestSessionsAndIdentity(t *testing.T) {
 	_, err = a.CheckSession(ctx, token, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 
-	short, token, err := a.FinishLogin(ctx, claim(t, a, ""), identity, time.Minute, time.Hour)
+	short, token, err := a.FinishLogin(ctx, claim(t, a, ""), identity, "", time.Minute, time.Hour)
 	require.NoError(t, err)
 	now = short.IdleExpiresAt
 	_, err = a.CheckSession(ctx, token, time.Hour)
@@ -245,7 +245,7 @@ func TestDisableAccount(t *testing.T) {
 	db := dbtest.New(t)
 	a := NewAccounts(db, time.Now)
 	first, token := enroll(t, a)
-	_, second, err := a.FinishLogin(ctx, claim(t, a, ""), testIdentity(), time.Hour, time.Hour)
+	_, second, err := a.FinishLogin(ctx, claim(t, a, ""), testIdentity(), "", time.Hour, time.Hour)
 	require.NoError(t, err)
 	_, old, err := a.Invite(ctx, invitedEmail, time.Hour)
 	require.NoError(t, err)
@@ -253,7 +253,7 @@ func TestDisableAccount(t *testing.T) {
 	returning := claim(t, a, "")
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := a.FinishLogin(ctx, returning, testIdentity(), time.Hour, time.Hour)
+		_, _, err := a.FinishLogin(ctx, returning, testIdentity(), "", time.Hour, time.Hour)
 		done <- err
 	}()
 	require.NoError(t, a.RevokeUser(ctx, first.UserID))
@@ -268,20 +268,20 @@ func TestDisableAccount(t *testing.T) {
 		_, err := a.CheckSession(ctx, secret, 0)
 		require.ErrorIs(t, err, ErrAccessDenied)
 	}
-	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), testIdentity(), time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, claim(t, a, ""), testIdentity(), "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	_, err = a.BeginLogin(ctx, testRequest(old))
 	require.ErrorIs(t, err, ErrAccessDenied)
 	other := testIdentity()
 	other.Subject = "different"
-	_, _, err = a.FinishLogin(ctx, pending, other, time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, pending, other, "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 
 	// A fresh invite cannot rebind a disabled identity. The user insert and
 	// invite consumption must both roll back on the identity conflict.
 	retry, proof, err := a.Invite(ctx, invitedEmail, time.Hour)
 	require.NoError(t, err)
-	_, _, err = a.FinishLogin(ctx, claim(t, a, proof), testIdentity(), time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, claim(t, a, proof), testIdentity(), "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	before, err := a.ListUsers(ctx)
 	require.NoError(t, err)
@@ -292,7 +292,7 @@ func TestDisableAccount(t *testing.T) {
 	require.NoError(t, a.RevokeUser(ctx, first.UserID))
 	_, err = a.BeginLogin(ctx, testRequest(proof))
 	require.ErrorIs(t, err, ErrAccessDenied)
-	_, _, err = a.FinishLogin(ctx, pending, other, time.Hour, time.Hour)
+	_, _, err = a.FinishLogin(ctx, pending, other, "", time.Hour, time.Hour)
 	require.ErrorIs(t, err, ErrAccessDenied)
 	require.NoError(t, a.RevokeInvitation(ctx, retry.ID))
 	users, err := a.ListUsers(ctx)

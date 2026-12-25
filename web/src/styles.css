@@ -84,10 +84,24 @@ button {
   font: inherit;
   font-weight: 700;
   border-radius: 0.9rem;
+  cursor: pointer;
+  background: var(--accent);
+  color: white;
 }
 
+button:hover:not(:disabled) { background: #4b35b6; }
 button:disabled { color: #655f79; background: #e8e5f2; cursor: not-allowed; }
-#availability { font-size: 0.85rem; text-align: center; margin-top: 0.55rem; }
+[role="alert"] { font-size: 0.92rem; color: #963046; }
+.sign-out {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--accent);
+  background: transparent;
+  padding: 0.8rem;
+  font-weight: 650;
+}
+.sign-out:hover:not(:disabled) { background: #eae5f9; }
 details { border-top: 1px solid #e4dfef; margin-top: 1.8rem; font-size: 0.92rem; }
 summary {
   font-weight: 700;
@@ -130,7 +144,9 @@ nav [aria-current] { color: var(--accent); background: #e4defa; }
 
   .illustration { width: min(73%, 32vh); margin: auto; }
   .workspace { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  aside { padding: 1rem 0.6rem; }
+  aside { padding: 1rem 0.6rem; display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  aside nav, aside [role="alert"] { grid-column: 1 / -1; }
+  .sign-out { grid-area: 1 / 2; margin: 0; }
   nav { margin-top: 0.75rem; display: flex; justify-content: space-around; flex-wrap: wrap; }
   nav a { font-size: 0.9rem; padding: 0.7rem 0.5rem; }
 }
