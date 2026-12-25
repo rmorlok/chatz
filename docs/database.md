@@ -78,6 +78,29 @@ and bound values. New resource keys use `public.resource_id`, a domain over
 `timestamptz` and compare instants at PostgreSQL microsecond precision.
 
 After changing the DB interface run `go generate ./internal/database`.
+
+### Conversation storage
+
+`database.NewConversations` takes the runtime pool and a clock. Pass the
+authenticated owner's ID to every operation. For creation, supply the original
+client key and a SHA-256 fingerprint of the canonical request. Reusing the key
+returns the original conversation and initial branch IDs even after a fork.
+Deletion hides the receipt as well as the history.
+
+Use `Snapshot` with an explicit branch ID or `id.Nil` for the saved preference.
+Only `SelectBranch` changes that preference. Pass the snapshot's branch to
+`Append` or `Fork` to check its head and revision under lock. A stale writer gets
+a `BranchConflict` containing the current head and revision. Reload before
+deciding whether to retry. The runtime can insert messages but cannot update
+or delete them. Insert parents before children, including in bulk writes.
+
+The history repository leaves command and event counters at zero. The future
+event writer must advance `conversations.event_seq` and the affected
+`branches.last_event_seq` in the event transaction. `MarkSeen` advances only
+the requested branch and clamps the acknowledgement to those committed bounds.
+
+### Testing
+
 Use `dbtest.New(t)` to get a fresh migrated database cloned from a cached
 template. Tests create roles and databases on a **disposable** PostgreSQL
 server. They skip locally unless `CHATZ_TEST_POSTGRES_PORT` is set. CI runs
