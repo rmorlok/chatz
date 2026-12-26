@@ -147,9 +147,10 @@ The browser has 10 minutes to complete a login. Each successful login rotates
 the session. The session expires after 30 minutes of inactivity or 24 hours
 in total. Navigating between workspace pages renews the idle deadline.
 Returning to a tab or focusing a window rechecks access without renewing it.
-Open event streams also recheck access before each event batch or heartbeat
-without extending idle time. Signing out invalidates this browser's session.
-Operator revocation invalidates all of the user's sessions.
+Signing out invalidates this browser's session. Operator revocation invalidates
+all of the user's sessions. The current SSE guard checks access before each
+write without extending idle time. The planned [chat stream](design/02-conversations.md#best-effort-reconnect)
+will recheck access on a bounded schedule independent of text delivery.
 
 ## Run the standalone browser smoke test
 
