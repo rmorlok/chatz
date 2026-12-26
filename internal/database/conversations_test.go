@@ -1,7 +1,6 @@
 package database
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -27,7 +26,7 @@ func conversationOwner(t *testing.T, db *sql.DB) id.ID {
 
 func initialBranch(t *testing.T, c *Conversations, owner id.ID, key string) Branch {
 	t.Helper()
-	created, err := c.Create(t.Context(), owner, key, sha256.Sum256(nil))
+	created, err := c.Create(t.Context(), owner, key, "")
 	require.NoError(t, err)
 	return Branch{ID: created.BranchID, ConversationID: created.ConversationID}
 }
@@ -42,15 +41,21 @@ func TestInvalidConversationInput(t *testing.T) {
 	owner := id.New(id.PrefixUser)
 	b := Branch{ID: id.New(id.PrefixBranch), ConversationID: id.New(id.PrefixConversation)}
 	for _, key := range []string{"", "  ", "a\x00b", "\xff", strings.Repeat("界", 86)} {
-		_, err := c.Create(ctx, owner, key, sha256.Sum256(nil))
+		_, err := c.Create(ctx, owner, key, "")
 		require.ErrorIs(t, err, ErrInvalidConversation)
 		input := userMessage("hello")
 		input.ClientMessageID = &key
 		_, err = c.Append(ctx, owner, b, input)
 		require.ErrorIs(t, err, ErrInvalidConversation)
 	}
-	require.ErrorIs(t, c.Rename(ctx, owner, b.ConversationID, 0, "a\x00b"), ErrInvalidConversation)
-	_, _, err := c.List(ctx, owner, false, &ConversationCursor{time.Now(), b.ID}, 10)
+	for _, title := range []string{"  ", "a\x00b", "\xff", strings.Repeat("界", 201)} {
+		_, err := c.Create(ctx, owner, "key", title)
+		require.ErrorIs(t, err, ErrInvalidConversation)
+		require.ErrorIs(t, c.Rename(ctx, owner, b.ConversationID, 0, title), ErrInvalidConversation)
+	}
+	_, err := c.Snapshot(ctx, owner, b.ConversationID, owner)
+	require.ErrorIs(t, err, ErrInvalidConversation)
+	_, _, err = c.List(ctx, owner, false, &ConversationCursor{time.Now(), b.ID}, 10)
 	require.ErrorIs(t, err, ErrInvalidConversation)
 	_, err = c.MarkSeen(ctx, owner, b.ConversationID, b.ID, -1)
 	require.ErrorIs(t, err, ErrInvalidConversation)
@@ -60,6 +65,27 @@ func TestInvalidConversationInput(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidConversation)
 	_, err = c.Fork(ctx, owner, b, b.ID)
 	require.ErrorIs(t, err, ErrInvalidConversation)
+}
+
+func TestConversationCreationTitle(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.New(t)
+	c := NewConversations(db, time.Now)
+	owner := conversationOwner(t, db)
+	title := strings.Repeat("界", 200)
+	created, err := c.Create(ctx, owner, "key", "  "+title+"\n")
+	require.NoError(t, err)
+	snapshot, err := c.Snapshot(ctx, owner, created.ConversationID, id.Nil)
+	require.NoError(t, err)
+	require.Equal(t, title, snapshot.Conversation.Title)
+	require.Equal(t, "manual", snapshot.Conversation.TitleSource)
+	require.Zero(t, snapshot.Conversation.Revision)
+	require.NoError(t, c.Rename(ctx, owner, created.ConversationID, 0, "Renamed"))
+	replay, err := c.Create(ctx, owner, "key", title)
+	require.NoError(t, err)
+	require.Equal(t, created, replay)
+	_, err = c.Create(ctx, owner, "key", "Renamed")
+	require.ErrorIs(t, err, ErrConversationConflict)
 }
 
 func TestConcurrentCreateAndAppend(t *testing.T) {
@@ -75,7 +101,7 @@ func TestConcurrentCreateAndAppend(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			<-start
-			receipts[i], errs[i] = c.Create(ctx, owner, "same", sha256.Sum256(nil))
+			receipts[i], errs[i] = c.Create(ctx, owner, "same", "")
 		})
 	}
 	close(start)
@@ -85,13 +111,15 @@ func TestConcurrentCreateAndAppend(t *testing.T) {
 		require.NoError(t, errs[i])
 		require.Equal(t, receipt, receipts[i])
 	}
-	changed, err := c.Create(ctx, owner, "same", sha256.Sum256([]byte("changed")))
+	changed, err := c.Create(ctx, owner, "same", "changed")
 	require.ErrorIs(t, err, ErrConversationConflict)
 	require.Zero(t, changed)
 	snapshot, err := c.Snapshot(ctx, owner, receipt.ConversationID, id.Nil)
 	require.NoError(t, err)
 	require.Empty(t, snapshot.Messages)
 	require.Equal(t, Branch{ID: receipt.BranchID, ConversationID: receipt.ConversationID}, snapshot.Branch)
+	require.Equal(t, []Branch{snapshot.Branch}, snapshot.Branches)
+	require.Equal(t, "initial", snapshot.Conversation.TitleSource)
 	require.Zero(t, snapshot.Conversation.Revision)
 	require.Zero(t, snapshot.Conversation.EventSeq)
 
@@ -142,7 +170,7 @@ func TestConversationWriteRollback(t *testing.T) {
 	// Force errors after the first insert and after advancing the head.
 	_, err := db.ExecContext(ctx, "ALTER TABLE branches ADD CONSTRAINT reject_branch CHECK (false)")
 	require.NoError(t, err)
-	created, err := c.Create(ctx, owner, "retry", sha256.Sum256(nil))
+	created, err := c.Create(ctx, owner, "retry", "")
 	require.Error(t, err)
 	require.Zero(t, created)
 	var count int
@@ -204,11 +232,11 @@ func TestConversationAccessAndTitles(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.Snapshot(ctx, owner, b.ConversationID, id.Nil)
 	require.ErrorIs(t, err, ErrConversationNotFound)
-	_, err = c.Create(ctx, owner, "same", sha256.Sum256(nil))
+	_, err = c.Create(ctx, owner, "same", "")
 	require.ErrorIs(t, err, ErrConversationNotFound)
 	require.ErrorIs(t, c.Rename(ctx, owner, b.ConversationID, 2, "hidden"), ErrConversationNotFound)
 	require.NoError(t, NewAccounts(db, time.Now).RevokeUser(ctx, other))
-	_, err = c.Create(ctx, other, "same", sha256.Sum256(nil))
+	_, err = c.Create(ctx, other, "same", "")
 	require.ErrorIs(t, err, ErrAccessDenied)
 	_, err = c.Append(ctx, other, foreign, userMessage("disabled"))
 	require.ErrorIs(t, err, ErrAccessDenied)

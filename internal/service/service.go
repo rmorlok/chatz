@@ -17,7 +17,6 @@ import (
 	"github.com/rmorlok/chatz/internal/auth"
 	"github.com/rmorlok/chatz/internal/config"
 	"github.com/rmorlok/chatz/internal/database"
-	"github.com/rmorlok/chatz/web"
 )
 
 type endpoint struct {
@@ -38,6 +37,7 @@ func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint 
 
 func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func() time.Time) error {
 	var accounts *database.Accounts
+	var conversations *database.Conversations
 	if cfg.Database != nil {
 		pool, err := database.Open(ctx, *cfg.Database)
 		if err != nil {
@@ -45,6 +45,7 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		}
 		defer pool.Close()
 		accounts = database.NewAccounts(pool, now)
+		conversations = database.NewConversations(pool, now)
 	}
 
 	var ready atomic.Bool
@@ -54,8 +55,7 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		if err != nil {
 			return err
 		}
-		r := router(logger, now, web.Handler())
-		browser.Register(r)
+		r := apiRouter(logger, now, browser, conversations)
 
 		clients, err := openClients(ctx, config.API, cfg, logger)
 		if err != nil {

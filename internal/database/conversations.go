@@ -42,6 +42,10 @@ func validCorrelationKey(s string) bool {
 	return len(s) <= 256 && validConversationText(s)
 }
 
+func validManualTitle(title string) bool {
+	return validConversationText(title) && utf8.RuneCountInString(title) <= 200
+}
+
 type CreatedConversation struct {
 	ConversationID id.ID
 	BranchID       id.ID
@@ -82,12 +86,21 @@ func conversationError(err error) error {
 	return err
 }
 
-// Create returns the same IDs for every retry of the same owner, key and
-// request fingerprint. A later branch selection never changes this receipt.
-func (c *Conversations) Create(ctx context.Context, owner id.ID, key string, fingerprint [sha256.Size]byte) (CreatedConversation, error) {
+// Create fingerprints the original, trimmed title (empty for untitled chats).
+// Later renames and branch selections never change the creation receipt.
+func (c *Conversations) Create(ctx context.Context, owner id.ID, key, title string) (CreatedConversation, error) {
 	if !validCorrelationKey(key) {
 		return CreatedConversation{}, ErrInvalidConversation
 	}
+	source := "initial"
+	if title != "" {
+		title = strings.TrimSpace(title)
+		if !validManualTitle(title) {
+			return CreatedConversation{}, ErrInvalidConversation
+		}
+		source = "manual"
+	}
+	fingerprint := sha256.Sum256([]byte(title))
 	var result CreatedConversation
 	err := Transaction(ctx, c.db, nil, func(tx DB) error {
 		if err := lockOwner(ctx, tx, owner); err != nil {
@@ -95,10 +108,11 @@ func (c *Conversations) Create(ctx context.Context, owner id.ID, key string, fin
 		}
 		now := c.timestamp()
 		err := tx.QueryRowContext(ctx, `
-			INSERT INTO conversations (id, owner_id, creation_key, creation_hash, last_activity_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $5, $5)
+			INSERT INTO conversations (id, owner_id, creation_key, creation_hash, title, title_source,
+				last_activity_at, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $7)
 			ON CONFLICT (owner_id, creation_key) DO NOTHING RETURNING id`,
-			id.New(id.PrefixConversation), owner, key, fingerprint[:], now).Scan(&result.ConversationID)
+			id.New(id.PrefixConversation), owner, key, fingerprint[:], title, source, now).Scan(&result.ConversationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			// A concurrent insert may have committed while we waited. Read
 			// the winner in a fresh READ COMMITTED statement snapshot.
@@ -208,7 +222,7 @@ func (c *Conversations) withConversation(ctx context.Context, owner, conversatio
 
 func (c *Conversations) Rename(ctx context.Context, owner, conversation id.ID, revision int64, title string) error {
 	title = strings.TrimSpace(title)
-	if !validConversationText(title) || revision < 0 {
+	if !validManualTitle(title) || revision < 0 {
 		return ErrInvalidConversation
 	}
 	return c.withConversation(ctx, owner, conversation, func(tx DB, current Conversation) error {

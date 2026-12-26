@@ -82,13 +82,15 @@ After changing the DB interface run `go generate ./internal/database`.
 ### Conversation storage
 
 `database.NewConversations` takes the runtime pool and a clock. Pass the
-authenticated owner's ID to every operation. For creation, supply the original
-client key and a SHA-256 fingerprint of the canonical request. Reusing the key
-returns the original conversation and initial branch IDs even after a fork.
-Deletion hides the receipt as well as the history.
+authenticated owner's ID to every operation. Pass the original client key and
+title to `Create`, using an empty string for an untitled chat. The repository
+fingerprints the trimmed title with SHA-256. Retrying with the same key and
+title returns the original conversation and initial branch IDs even after a
+rename or fork. Deletion hides the receipt as well as the history.
 
 Use `Snapshot` with an explicit branch ID or `id.Nil` for the saved preference.
-Only `SelectBranch` changes that preference. Pass the snapshot's branch to
+The snapshot includes all branch heads and the selected ancestry at one event
+sequence. Only `SelectBranch` changes the preference. Pass the snapshot's branch to
 `Append` or `Fork` to check its head and revision under lock. A stale writer gets
 a `BranchConflict` containing the current head and revision. Reload before
 deciding whether to retry. The runtime can insert messages but cannot update
