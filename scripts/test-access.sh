@@ -59,6 +59,9 @@ trap cleanup EXIT
 mkdir "$scratch/web" "$scratch/.local"
 cp -R cmd internal config dev scripts go.mod go.sum compose*.yaml "$scratch/"
 cp -R web/{src,tests,index.html,package.json,package-lock.json,vite.config.ts,tsconfig.json,*.go} "$scratch/web/"
+# Containers with their own UID read these bind mounts on Linux. The files are
+# public sources. The parent scratch directory still keeps other host users out.
+chmod -R go+rX "$scratch/dev"
 cd "$scratch"
 npm --prefix web ci --no-audit --no-fund
 ./scripts/bootstrap.sh --access --invite alice@example.test > .local/alice.invite
