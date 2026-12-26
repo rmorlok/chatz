@@ -4,10 +4,17 @@ Chatz is an invite-only chat application for demonstrating [AuthProxy](https://g
 
 ## Try an invited login
 
-Follow the [local sign-in walkthrough](docs/local-identity.md#sign-in-to-chatz)
-to run the test issuer, migrate PostgreSQL, invite a test user and sign in
-through Vite or the embedded Go application. The [operator CLI](docs/local-stack.md#operator-access)
-can also list accounts, cancel unused invitations and disable users.
+For a hands-on demo, follow the [local sign-in quickstart](docs/local-identity.md#sign-in-to-chatz).
+`./scripts/bootstrap.sh --access --invite alice@example.test` starts both local
+stacks, migrates PostgreSQL and prints a private invitation. The
+[operator CLI](docs/local-stack.md#operator-access) can also list accounts,
+cancel unused invitations and disable users.
+
+To verify a clean setup automatically, run the
+[browser acceptance test](docs/local-identity.md#test-access-and-chat-isolation).
+It exercises the local OIDC provider, API and Vite with two accounts and a
+disposable database. No external identity, model key or host DNS edits are required.
+
 Use the [conversation API](docs/conversation-api.md) to create, list, resume
 and rename private chats. Chat, archive and plugin panels are still placeholders.
 

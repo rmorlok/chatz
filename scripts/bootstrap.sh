@@ -1,9 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+umask 077
+
+# The default stack stays independent of Go and the identity fixtures.
+# In access mode reserve stdout for the optional, private invitation.
+if (( $# > 0 )); then
+    if [[ $1 == --access && $# == 1 ]]; then
+        invite=""
+    elif [[ $1 == --access && $# == 3 && $2 == --invite && -n $3 ]]; then
+        invite=$3
+    else
+        echo "Usage: ./scripts/bootstrap.sh [--access [--invite EMAIL]]" >&2
+        exit 2
+    fi
+    ./scripts/bootstrap.sh >&2
+    (
+        unset COMPOSE_FILE
+        COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-chatz}-identity" ./scripts/bootstrap-identity.sh
+    ) >&2
+
+    go build -o .local/chatz ./cmd/chatz >&2
+    (
+        # Resolve the host port after startup, including Docker-assigned ports.
+        address=$(docker compose port postgres 5432)
+        # shellcheck disable=SC1091
+        source .local/stack/postgres.env
+        CHATZ_POSTGRES_PORT="${address##*:}" CHATZ_DB_USER=chatz_migrate \
+            CHATZ_DB_PASSWORD="$CHATZ_MIGRATE_PASSWORD" \
+            .local/chatz migrate --config config/local-postgres.yaml
+    ) >&2
+    if [[ -n "$invite" ]]; then
+        ./scripts/local-users.sh invite "$invite"
+    fi
+    echo "Chatz access is ready. See docs/local-identity.md to start the API and UI." >&2
+    exit 0
+fi
 
 # Publish the complete set together. Never silently regenerate a missing member.
-umask 077
 mkdir -p .local
 if [[ ! -e .local/stack ]]; then
     project=${COMPOSE_PROJECT_NAME:-chatz}

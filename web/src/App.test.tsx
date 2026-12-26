@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, test, vi } from 'vitest'
 import { App } from './App'
@@ -25,6 +26,14 @@ function show(path: string, session: unknown) {
 const conversation = '/chat/cnv_7Ks9mPqR2xvN3bXY'
 const signedOut = { csrfToken: 'csrf' }
 const signedIn = { csrfToken: 'csrf', userId: 'usr_K9mZ3pQ7bR5xV2nL' }
+
+test('Strict Mode requests only one anonymous login cookie on mount', async () => {
+  const fetch = vi.fn(async () => Response.json(signedOut))
+  vi.stubGlobal('fetch', fetch)
+  render(<StrictMode><MemoryRouter><App /></MemoryRouter></StrictMode>)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' }).hasAttribute('disabled')).toBe(false))
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
 
 test.each(['/', '/chat', conversation, '/archive', '/plugins', '/chat?signedIn=true&userId=fake'])(
   'signed-out visits to %s reveal only the sign-in screen',

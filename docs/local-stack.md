@@ -5,6 +5,10 @@ Docker Compose v2.20 or newer. Start Docker first. The script provisions a
 standalone stack for local development and waits for all five services to
 report healthy. No Chatz process, cloud account or model key is needed.
 
+To include the local identity provider, Marketplace, Chatz migrations and an
+invitation, use the [access quickstart](local-identity.md#sign-in-to-chatz).
+The default command leaves those steps to the caller.
+
 Run the same command after stopping the stack or switching branches. Use
 `docker compose ps` to check its status and `docker compose down` to stop it.
 PostgreSQL, Redis and SeaweedFS use persistent named volumes. Keep

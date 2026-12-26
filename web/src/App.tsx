@@ -115,13 +115,19 @@ export function App() {
   })
 
   useEffect(() => {
-    void checkSession()
+    // Strict Mode immediately cleans up the first mount. Let it finish before
+    // issuing a request, since even an aborted response can set a login cookie.
+    let active = true
+    queueMicrotask(() => {
+      if (active) void checkSession()
+    })
     // Back/forward cache can restore a previous user's page after logout.
     function restored(event: PageTransitionEvent) {
       if (event.persisted) location.reload()
     }
     window.addEventListener('pageshow', restored)
     return () => {
+      active = false
       checking.current?.abort()
       window.removeEventListener('pageshow', restored)
     }
