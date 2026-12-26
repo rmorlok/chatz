@@ -63,6 +63,44 @@ func TestConversationBody(t *testing.T) {
 	}
 }
 
+func TestMessageBody(t *testing.T) {
+	read := func(body string) (database.SendMessageInput, bool) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", chats, strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		return messageBody(c)
+	}
+	const prefix = `{"branchId":"brn_7Ks9mPqR2xvN3bXY","clientMessageId":"client","text":"`
+	const valid = prefix + `  hello 🌍  ","expectedHeadId":null}`
+	input, ok := read(valid)
+	require.True(t, ok)
+	require.Equal(t, database.SendMessageInput{
+		BranchID: "brn_7Ks9mPqR2xvN3bXY", ClientMessageID: "client", Text: "  hello 🌍  ",
+	}, input)
+	input, ok = read(prefix + `follow-up","expectedHeadId":"msg_7Ks9mPqR2xvN3bXY","turnId":"trn_7Ks9mPqR2xvN3bXY"}`)
+	require.True(t, ok)
+	require.Equal(t, "msg_7Ks9mPqR2xvN3bXY", input.ExpectedHeadID.String())
+	require.Equal(t, "trn_7Ks9mPqR2xvN3bXY", input.TurnID.String())
+
+	// Even fully escaped ASCII text at the decoded limit must fit.
+	input, ok = read(prefix + strings.Repeat(`\u0061`, database.MaxMessageBytes) + `","expectedHeadId":null}`)
+	require.True(t, ok)
+	require.Len(t, input.Text, database.MaxMessageBytes)
+	for _, invalid := range []string{
+		"", "null", "{}", prefix + `hello"}`, prefix + `hello","expectedHeadId":""}`,
+		prefix + `hello","expectedHeadId":null,"turnId":null}`,
+		prefix + `hello","expectedHeadId":null,"expectedHeadId":null}`,
+		prefix + `hello","expectedHeadId":null,"text":"again"}`,
+		prefix + `hello","expectedHeadId":null,"role":"system"}`,
+		prefix + `hello","expectedHeadId":null,"tools":[]}`,
+		prefix + strings.Repeat("🌍", database.MaxMessageBytes/4) + `a","expectedHeadId":null}`,
+		valid + strings.Repeat(" ", 512<<10),
+	} {
+		_, ok := read(invalid)
+		require.False(t, ok)
+	}
+}
+
 func TestConversationErrorDoesNotEchoStorageFailures(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

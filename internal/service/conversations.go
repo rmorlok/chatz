@@ -27,21 +27,57 @@ func registerConversations(r *gin.Engine, store *database.Conversations) {
 	group.GET("/:id", api.detail)
 	group.PATCH("/:id", api.rename)
 	group.POST("/:id/seen", api.seen)
+	group.POST("/:id/messages", api.sendMessage)
+	group.POST("/:id/commands/:commandId/cancel", api.cancelInput)
 }
 
 func conversationError(c *gin.Context, err error) {
 	status, code := http.StatusServiceUnavailable, "conversations_unavailable"
+	var admitted *database.InputAdmittedError
 	switch {
 	case errors.Is(err, database.ErrAccessDenied):
 		status, code = http.StatusUnauthorized, "unauthorized"
 	case errors.Is(err, database.ErrConversationNotFound):
 		status, code = http.StatusNotFound, "conversation_not_found"
-	case errors.Is(err, database.ErrConversationConflict):
+	case errors.As(err, &admitted):
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "input_admitted", "turnId": admitted.TurnID})
+		return
+	case errors.Is(err, database.ErrConversationConflict), errors.Is(err, database.ErrArchived):
 		status, code = http.StatusConflict, "conversation_conflict"
 	case errors.Is(err, database.ErrInvalidConversation):
 		status, code = http.StatusUnprocessableEntity, "invalid_conversation"
 	}
 	c.AbortWithStatusJSON(status, gin.H{"error": code})
+}
+
+func (a conversationAPI) sendMessage(c *gin.Context) {
+	keys := c.Request.Header.Values("Idempotency-Key")
+	input, ok := messageBody(c)
+	if len(keys) != 1 || !ok {
+		conversationError(c, database.ErrInvalidConversation)
+		return
+	}
+	receipt, err := a.store.SendMessage(c.Request.Context(), auth.Session(c).UserID, id.ID(c.Param("id")), keys[0], input)
+	if err != nil {
+		conversationError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, receipt)
+}
+
+func (a conversationAPI) cancelInput(c *gin.Context) {
+	keys := c.Request.Header.Values("Idempotency-Key")
+	if _, ok := conversationBody(c); len(keys) != 1 || !ok {
+		conversationError(c, database.ErrInvalidConversation)
+		return
+	}
+	err := a.store.CancelInput(c.Request.Context(), auth.Session(c).UserID,
+		id.ID(c.Param("id")), id.ID(c.Param("commandId")), keys[0])
+	if err != nil {
+		conversationError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (a conversationAPI) create(c *gin.Context) {

@@ -11,6 +11,14 @@ var (
 	titleEmphasis = regexp.MustCompile(`(^| )(?:\*{1,3}([^* ][^*]*)\*{1,3}|_{1,3}([^_ ][^_]*)_{1,3}|~~([^~]+)~~)`)
 )
 
+func (c *Conversation) applyPromptTitle(prompt string) {
+	if c.TitleSource == "initial" {
+		if title := promptTitle(prompt); title != "" {
+			c.Title, c.TitleSource = title, "prompt"
+		}
+	}
+}
+
 // promptTitle extracts plain text for the sidebar without a second model call.
 func promptTitle(prompt string) string {
 	const maxRunes = 80

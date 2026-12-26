@@ -108,9 +108,19 @@ running turn ID, expected head and access and execution epochs. One running
 or stopping turn holds the slot across all branches. Keep provider, Temporal,
 Redis and storage calls outside the transaction.
 
-Store queued input and its command receipt together. Increment `command_seq`
-in the acceptance transaction. Use `event_seq` and `branches.last_event_seq`
-for saved changes and read markers. The Redis stream has a separate cursor.
+`SendMessage` reserves the message ID and saves the pending input with its
+command receipt. The command row also serves as the wake-up record. Both
+`SendMessage` and `CancelInput` advance `command_seq`, `event_seq` and the
+branch's `last_event_seq` on success. The branch head and history revision
+stay unchanged until admission. Replaying a receipt leaves all counters alone.
+
+Delivery and admission are separate. Even after the workflow has applied the
+send command, `CancelInput` can withdraw its queued input. Admission must take
+the same conversation lock and consume the queued row in the transaction
+that appends the user message with its reserved ID, client ID and turn ID.
+Keep the receipt in either case so retries cannot enqueue the message again.
+
+The Redis stream has a separate cursor.
 The [streaming design](design/02-conversations.md#stream-and-recovery-protocol)
 keeps in-flight text and live updates out of PostgreSQL. Temporal or the
 activity owns retries and backoff.

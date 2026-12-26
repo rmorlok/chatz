@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 	"github.com/rmorlok/chatz/internal/id"
 )
 
-func TestForkPreservesHistory(t *testing.T) {
+func runtimeDB(t *testing.T) *sql.DB {
+	t.Helper()
 	ctx := t.Context()
 	// Exercise row locks, upserts and RETURNING with the real runtime grants.
 	// A cached template could predate role provisioning, so migrate a fresh clone.
@@ -26,11 +28,16 @@ func TestForkPreservesHistory(t *testing.T) {
 	cfg.Options += "&role=chatz"
 	db, err := cfg.Connect()
 	require.NoError(t, err)
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	var role string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
 	require.Equal(t, "chatz", role)
+	return db
+}
 
+func TestForkPreservesHistory(t *testing.T) {
+	ctx := t.Context()
+	db := runtimeDB(t)
 	owner := conversationOwner(t, db)
 	c := NewConversations(db, time.Now)
 	root := initialBranch(t, c, owner, "chat")
