@@ -86,21 +86,20 @@ func (m NewMessage) valid() bool {
 		(m.Role == "user" || m.Role == "assistant") &&
 		validConversationText(m.Content) && validConversationText(m.Disposition) &&
 		(m.TurnID.IsNil() || m.TurnID.ValidatePrefix(id.PrefixTurn) == nil) &&
-		(m.SourceResponseID.IsNil() || (m.Role == "assistant" && !m.TurnID.IsNil() &&
-			m.SourceResponseID.ValidatePrefix(id.PrefixResponse) == nil)) &&
+		(m.SourceResponseID.IsNil() || m.SourceResponseID.ValidatePrefix(id.PrefixResponse) == nil) &&
 		(m.ClientMessageID == nil || validCorrelationKey(*m.ClientMessageID))
 }
 
 // Append advances idle history only. Execution-linked messages must pass
-// through withExecution and appendMessage in the same transaction.
+// through withTurn and appendMessage in the same transaction.
 func (c *Conversations) Append(ctx context.Context, owner id.ID, expected Branch, input NewMessage) (Branch, error) {
-	if !input.TurnID.IsNil() || !input.SourceResponseID.IsNil() || !input.valid() {
+	if !input.TurnID.IsNil() || !input.valid() {
 		return Branch{}, ErrInvalidConversation
 	}
 	var result Branch
 	err := c.changeHistory(ctx, owner, expected, func(tx DB, current Conversation, b Branch) error {
-		if !current.ActiveTurnID.IsNil() {
-			return ErrConversationConflict
+		if err := lockTurn(ctx, tx, b, id.Nil); err != nil {
+			return err
 		}
 		var err error
 		result, err = appendMessage(ctx, tx, current, b, input, c.timestamp())
@@ -114,12 +113,6 @@ func (c *Conversations) Append(ctx context.Context, owner id.ID, expected Branch
 
 // The owner, conversation and branch must already be locked by the caller.
 func appendMessage(ctx context.Context, tx DB, current Conversation, b Branch, input NewMessage, now time.Time) (Branch, error) {
-	if current.ActiveTurnID != input.TurnID {
-		return Branch{}, ErrStaleExecution
-	}
-	if !input.TurnID.IsNil() && !input.valid() {
-		return Branch{}, ErrInvalidConversation
-	}
 	m := Message{NewMessage: input, ConversationID: current.ID, OriginBranchID: b.ID, ParentID: b.HeadMessageID, CreatedAt: now}
 	if err := insert(ctx, tx, "messages", &m); err != nil {
 		var pg *pgconn.PgError

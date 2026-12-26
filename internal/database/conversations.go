@@ -61,7 +61,6 @@ type Conversation struct {
 	CommandSeq     int64
 	EventSeq       int64
 	ExecutionEpoch int64
-	ActiveTurnID   id.ID
 	LastBranchID   id.ID
 }
 
@@ -163,7 +162,7 @@ func (c *Conversations) Create(ctx context.Context, owner id.ID, key, title stri
 
 const liveConversations = `
 	SELECT c.id, c.title, c.title_source, c.last_activity_at, c.archived_at,
-	       c.revision, c.command_seq, c.event_seq, c.execution_epoch, c.active_turn_id, v.last_branch_id
+	       c.revision, c.command_seq, c.event_seq, c.execution_epoch, v.last_branch_id
 	FROM conversations c
 	JOIN users u ON u.id = c.owner_id
 	JOIN conversation_views v ON v.user_id = c.owner_id AND v.conversation_id = c.id
@@ -171,7 +170,7 @@ const liveConversations = `
 
 func (c *Conversation) fields() []any {
 	return []any{&c.ID, &c.Title, &c.TitleSource, &c.LastActivityAt, &c.ArchivedAt, &c.Revision,
-		&c.CommandSeq, &c.EventSeq, &c.ExecutionEpoch, &c.ActiveTurnID, &c.LastBranchID}
+		&c.CommandSeq, &c.EventSeq, &c.ExecutionEpoch, &c.LastBranchID}
 }
 
 // List uses a strict tuple bound, including when multiple writes share a

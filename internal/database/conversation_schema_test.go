@@ -37,9 +37,10 @@ func TestConversationConstraints(t *testing.T) {
 	}
 
 	const message = `INSERT INTO messages (id, conversation_id, origin_branch_id, parent_id,
-		role, content, disposition, client_message_id, created_at)
-		VALUES ($1, $2, $3, $4, $5, 'text', 'complete', $6, now())`
+		role, content, disposition, client_message_id, source_response_id, created_at)
+		VALUES ($1, $2, $3, $4, $5, 'text', 'complete', $6, $7, now())`
 	type scope struct{ owner, conversation, branch, prompt id.ID }
+	response := id.New(id.PrefixResponse)
 	setup := func() scope {
 		t.Helper()
 		s := scope{id.New(id.PrefixUser), id.New(id.PrefixConversation), id.New(id.PrefixBranch), id.New(id.PrefixMessage)}
@@ -50,27 +51,28 @@ func TestConversationConstraints(t *testing.T) {
 			VALUES ($1, $2, 'key', $3, '', 'initial', now(), now(), now())`, s.conversation, s.owner, digest("create"))
 		exec(ok, `INSERT INTO branches (id, conversation_id, created_at, updated_at)
 			VALUES ($1, $2, now(), now())`, s.branch, s.conversation)
-		exec(ok, message, s.prompt, s.conversation, s.branch, nil, "user", "client")
-		exec(ok, message, id.New(id.PrefixMessage), s.conversation, s.branch, s.prompt, "assistant", nil)
+		exec(ok, message, s.prompt, s.conversation, s.branch, nil, "user", "client", nil)
+		exec(ok, message, id.New(id.PrefixMessage), s.conversation, s.branch, s.prompt, "assistant", nil, response)
 		return s
 	}
 	// Non-null correlation IDs may repeat in another conversation, and nulls may repeat anywhere.
 	a, b := setup(), setup()
 	next := id.New(id.PrefixMessage)
-	exec(unique, message, next, a.conversation, a.branch, a.prompt, "user", "client")
-	exec(foreignKey, message, next, a.conversation, b.branch, a.prompt, "user", "second")
-	exec(foreignKey, message, next, a.conversation, a.branch, b.prompt, "user", "second")
-	exec(check, message, next, a.conversation, a.branch, next, "user", "second")
+	exec(unique, message, next, a.conversation, a.branch, a.prompt, "user", "client", nil)
+	exec(unique, message, next, a.conversation, a.branch, a.prompt, "assistant", nil, response)
+	exec(foreignKey, message, next, a.conversation, b.branch, a.prompt, "user", "second", nil)
+	exec(foreignKey, message, next, a.conversation, a.branch, b.prompt, "user", "second", nil)
+	exec(check, message, next, a.conversation, a.branch, next, "user", "second", nil)
 	// A self-referencing FK alone accepts a cycle within a multi-row INSERT.
 	exec(foreignKey, `INSERT INTO messages (id, conversation_id, origin_branch_id, parent_id,
 		role, content, disposition, created_at) VALUES
 		($1, $3, $4, $2, 'user', 'one', 'complete', now()),
 		($2, $3, $4, $1, 'user', 'two', 'complete', now())`,
 		next, id.New(id.PrefixMessage), a.conversation, a.branch)
-	exec(ok, message, next, a.conversation, a.branch, a.prompt, "user", "second")
+	exec(ok, message, next, a.conversation, a.branch, a.prompt, "user", "second", nil)
 	exec(check, "UPDATE messages SET parent_id = $1 WHERE id = $2", next, a.prompt)
 	exec(check, "UPDATE messages SET content = 'rewrite' WHERE id = $1", a.prompt)
-	exec(ok, message, id.New(id.PrefixMessage), a.conversation, a.branch, next, "assistant", nil)
+	exec(ok, message, id.New(id.PrefixMessage), a.conversation, a.branch, next, "assistant", nil, id.New(id.PrefixResponse))
 
 	exec(foreignKey, `UPDATE branches SET head_message_id = $1 WHERE id = $2`, b.prompt, a.branch)
 	const fork = `INSERT INTO branches (id, conversation_id, forked_from_id,

@@ -40,30 +40,10 @@ func TestForkPreservesHistory(t *testing.T) {
 	prompt.ClientMessageID = &clientID
 	first, err := c.Append(ctx, owner, root, prompt)
 	require.NoError(t, err)
-	claim := seedExecution(t, db, first)
 	failed := NewMessage{ID: id.New(id.PrefixMessage), Role: "assistant", Content: "Partial", Disposition: "failed",
-		SourceResponseID: id.New(id.PrefixResponse), TurnID: claim.TurnID}
-	_, err = c.Append(ctx, owner, first, failed)
-	require.ErrorIs(t, err, ErrInvalidConversation)
-	_, err = c.Append(ctx, owner, first, userMessage("bypass"))
-	require.ErrorIs(t, err, ErrConversationConflict)
-	var source Branch
-	require.NoError(t, c.withExecution(ctx, scopeFor(owner, first), &claim, func(tx DB, current Conversation, b Branch) error {
-		schemaExec(t, tx, "", `INSERT INTO responses (id, conversation_id, turn_id, attempt_id, message_id, parent_id,
-			status, text_so_far, sealed_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, now(), now(), now())`,
-			failed.SourceResponseID, conversation, claim.TurnID, claim.AttemptID, failed.ID, prompt.ID, failed.Content)
-		var err error
-		source, err = appendMessage(ctx, tx, current, b, failed, c.timestamp())
-		if err != nil {
-			return err
-		}
-		schemaExec(t, tx, "", "UPDATE attempts SET status = 'failed' WHERE id = $1", claim.AttemptID)
-		schemaExec(t, tx, "", "UPDATE steps SET status = 'failed', active_attempt_id = NULL WHERE id = $1", claim.StepID)
-		schemaExec(t, tx, "", "UPDATE turns SET state = 'failed', active_step_id = NULL WHERE id = $1", claim.TurnID)
-		schemaExec(t, tx, "", "UPDATE tasks SET state = 'failed' WHERE id = $1", claim.TaskID)
-		schemaExec(t, tx, "", "UPDATE conversations SET active_turn_id = NULL WHERE id = $1", conversation)
-		return nil
-	}))
+		SourceResponseID: id.New(id.PrefixResponse)}
+	source, err := c.Append(ctx, owner, first, failed)
+	require.NoError(t, err)
 	before, err := c.Snapshot(ctx, owner, conversation, id.Nil)
 	require.NoError(t, err)
 	require.Len(t, before.Messages, 2)
@@ -89,7 +69,11 @@ func TestForkPreservesHistory(t *testing.T) {
 	require.Equal(t, prompt.ID, fork.ForkPointMessageID)
 	require.Equal(t, prompt.ID, fork.HeadMessageID)
 	require.Zero(t, fork.Revision)
-	answer := NewMessage{ID: id.New(id.PrefixMessage), Role: "assistant", Content: "Replacement", Disposition: "complete"}
+	answer := NewMessage{ID: id.New(id.PrefixMessage), Role: "assistant", Content: "Replacement", Disposition: "complete",
+		SourceResponseID: failed.SourceResponseID}
+	_, err = c.Append(ctx, owner, fork, answer)
+	require.ErrorIs(t, err, ErrConversationConflict)
+	answer.SourceResponseID = id.New(id.PrefixResponse)
 	fork, err = c.Append(ctx, owner, fork, answer)
 	require.NoError(t, err)
 	_, err = c.Fork(ctx, owner, fork, failed.ID)
@@ -134,18 +118,15 @@ func TestBranchReadMarkers(t *testing.T) {
 	require.NoError(t, err)
 	fork, err := c.Fork(ctx, owner, source, source.HeadMessageID)
 	require.NoError(t, err)
+	// Before the first saved change is marked, even a large acknowledgement
+	// must stay at zero. Then simulate changes on the two branches.
 	seen, err := c.MarkSeen(ctx, owner, source.ConversationID, source.ID, 999)
 	require.NoError(t, err)
 	require.Zero(t, seen)
-	for seq := 1; seq <= 12; seq++ {
-		branch := source.ID
-		if seq > 7 {
-			branch = fork.ID
-		}
-		schemaExec(t, db, "", `INSERT INTO conversation_events (conversation_id, event_seq, event_id,
-			branch_id, kind, payload, created_at) VALUES ($1, $2, $3, $4, 'status', '{}', now())`,
-			source.ConversationID, seq, id.New(id.PrefixEvent), branch)
-	}
+	_, err = db.ExecContext(ctx, `UPDATE conversations SET event_seq = 12`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE branches SET last_event_seq = CASE WHEN id = $1 THEN 7 ELSE 12 END`, source.ID)
+	require.NoError(t, err)
 	for _, step := range []struct{ through, want int64 }{{4, 4}, {2, 4}, {999, 7}, {6, 7}} {
 		seen, err := c.MarkSeen(ctx, owner, source.ConversationID, source.ID, step.through)
 		require.NoError(t, err)

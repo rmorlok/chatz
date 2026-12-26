@@ -1,153 +1,98 @@
-CREATE TABLE tasks (
-    id resource_id PRIMARY KEY CHECK (starts_with(id, 'tsk_')),
-    conversation_id resource_id NOT NULL REFERENCES conversations(id),
-    branch_id resource_id NOT NULL,
-    origin text NOT NULL CHECK (origin <> ''),
-    source_task_id resource_id CHECK (source_task_id <> id),
-    agent_name text NOT NULL CHECK (agent_name <> ''),
-    agent_version text NOT NULL CHECK (agent_version <> ''),
-    state text NOT NULL CHECK (state IN ('ready', 'running', 'waiting_for_user', 'waiting_for_time',
-                                        'complete', 'stopped', 'interrupted', 'failed', 'cancelled')),
-    priority integer NOT NULL,
-    ready_seq bigint NOT NULL CHECK (ready_seq >= 0),
-    checkpoint_ref text,
-    wake_at timestamptz,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    UNIQUE (conversation_id, id),
-    UNIQUE (conversation_id, branch_id, id),
-    FOREIGN KEY (conversation_id, branch_id) REFERENCES branches(conversation_id, id),
-    FOREIGN KEY (conversation_id, source_task_id) REFERENCES tasks(conversation_id, id)
-);
-CREATE INDEX tasks_ready ON tasks (conversation_id, priority, ready_seq) WHERE state = 'ready';
-
+-- A turn is the user-visible run on a branch. Temporal owns the work
+-- inside it. Streaming drafts and replay cursors live only in Redis.
 CREATE TABLE turns (
     id resource_id PRIMARY KEY CHECK (starts_with(id, 'trn_')),
-    conversation_id resource_id NOT NULL REFERENCES conversations(id),
+    conversation_id resource_id NOT NULL,
     branch_id resource_id NOT NULL,
-    task_id resource_id NOT NULL,
     input_head_id resource_id,
-    current_head_id resource_id,
-    agent_version text NOT NULL CHECK (agent_version <> ''),
     state text NOT NULL CHECK (state IN ('running', 'stopping', 'complete', 'cancelled', 'interrupted', 'failed')),
-    active_step_id resource_id,
     started_at timestamptz NOT NULL,
     ended_at timestamptz,
     reason text,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
-    UNIQUE (conversation_id, id),
     UNIQUE (conversation_id, branch_id, id),
-    FOREIGN KEY (conversation_id, branch_id, task_id) REFERENCES tasks(conversation_id, branch_id, id),
-    FOREIGN KEY (conversation_id, input_head_id) REFERENCES messages(conversation_id, id),
-    FOREIGN KEY (conversation_id, current_head_id) REFERENCES messages(conversation_id, id)
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES branches(conversation_id, id),
+    FOREIGN KEY (conversation_id, input_head_id) REFERENCES messages(conversation_id, id)
 );
 CREATE UNIQUE INDEX one_active_turn ON turns (conversation_id) WHERE state IN ('running', 'stopping');
 
-CREATE TABLE steps (
-    id resource_id PRIMARY KEY CHECK (starts_with(id, 'stp_')),
-    conversation_id resource_id NOT NULL REFERENCES conversations(id),
-    turn_id resource_id NOT NULL,
-    ordinal bigint NOT NULL CHECK (ordinal > 0),
-    kind text NOT NULL CHECK (kind <> ''),
-    input_head_id resource_id,
-    status text NOT NULL CHECK (status IN ('running', 'complete', 'cancelled', 'interrupted', 'failed')),
-    active_attempt_id resource_id,
-    result_ref text,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    UNIQUE (conversation_id, id),
-    UNIQUE (conversation_id, turn_id, id),
-    UNIQUE (turn_id, ordinal),
-    FOREIGN KEY (conversation_id, turn_id) REFERENCES turns(conversation_id, id),
-    FOREIGN KEY (conversation_id, input_head_id) REFERENCES messages(conversation_id, id)
-);
-
-CREATE TABLE attempts (
-    id resource_id PRIMARY KEY CHECK (starts_with(id, 'att_')),
-    conversation_id resource_id NOT NULL REFERENCES conversations(id),
-    turn_id resource_id NOT NULL,
-    step_id resource_id NOT NULL,
-    ordinal bigint NOT NULL CHECK (ordinal > 0),
-    execution_epoch bigint NOT NULL CHECK (execution_epoch >= 0),
-    owner_access_epoch bigint NOT NULL CHECK (owner_access_epoch >= 0),
-    status text NOT NULL CHECK (status IN ('claimed', 'streaming', 'complete', 'cancelled', 'interrupted', 'failed')),
-    provider_request_id text,
-    model text,
-    usage jsonb,
-    error_code text,
-    started_at timestamptz NOT NULL,
-    ended_at timestamptz,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    UNIQUE (conversation_id, id),
-    UNIQUE (conversation_id, turn_id, id),
-    UNIQUE (conversation_id, step_id, id),
-    UNIQUE (step_id, ordinal),
-    FOREIGN KEY (conversation_id, turn_id, step_id) REFERENCES steps(conversation_id, turn_id, id)
-);
-CREATE UNIQUE INDEX one_live_attempt ON attempts (step_id) WHERE status IN ('claimed', 'streaming');
-
--- Create the child first, then set its parent's active pointer in the same
--- transaction. Another child in the conversation cannot take its place.
-ALTER TABLE conversations
-    ADD COLUMN active_turn_id resource_id,
-    ADD FOREIGN KEY (id, active_turn_id) REFERENCES turns(conversation_id, id);
-ALTER TABLE turns
-    ADD FOREIGN KEY (conversation_id, id, active_step_id) REFERENCES steps(conversation_id, turn_id, id);
-ALTER TABLE steps
-    ADD FOREIGN KEY (conversation_id, id, active_attempt_id) REFERENCES attempts(conversation_id, step_id, id);
-
--- Reserve the final message ID before any text arrives. A response without
--- committed output can end without ever producing a transcript row.
-CREATE TABLE responses (
-    id resource_id PRIMARY KEY CHECK (starts_with(id, 'rsp_')),
-    conversation_id resource_id NOT NULL REFERENCES conversations(id),
-    turn_id resource_id NOT NULL,
-    attempt_id resource_id NOT NULL UNIQUE,
-    message_id resource_id NOT NULL UNIQUE CHECK (starts_with(message_id, 'msg_')),
-    parent_id resource_id CHECK (parent_id <> message_id),
-    status text NOT NULL CHECK (status IN ('streaming', 'complete', 'stopped', 'cancelled', 'interrupted', 'failed')),
-    text_so_far text NOT NULL DEFAULT '',
-    last_batch bigint NOT NULL DEFAULT 0 CHECK (last_batch >= 0),
-    last_event_seq bigint NOT NULL DEFAULT 0 CHECK (last_event_seq >= 0),
-    first_output_at timestamptz,
-    sealed_at timestamptz,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    UNIQUE (conversation_id, id),
-    UNIQUE (conversation_id, turn_id, id, message_id),
-    FOREIGN KEY (conversation_id, turn_id, attempt_id) REFERENCES attempts(conversation_id, turn_id, id),
-    FOREIGN KEY (conversation_id, parent_id) REFERENCES messages(conversation_id, id)
-);
-
--- On a fork the parent may be inherited, but a new message must originate
--- on its turn's branch and use the message ID reserved by its response.
--- Check both links immediately unless a purge explicitly defers them to
--- remove circular references between the transcript and execution rows.
+-- A steering follow-up and the assistant segments it separates can all
+-- belong to one turn. Allow promotion of the first user message before
+-- inserting the turn that references it, both in the same transaction.
 ALTER TABLE messages
     ADD COLUMN turn_id resource_id,
-    -- Version 3 allowed response IDs before turns existed. Preserve those
-    -- immutable rows, but require the full linkage for every new write.
-    ADD CONSTRAINT messages_response_turn
-        CHECK (source_response_id IS NULL OR (role = 'assistant' AND turn_id IS NOT NULL)) NOT VALID,
     ADD FOREIGN KEY (conversation_id, origin_branch_id, turn_id)
-        REFERENCES turns(conversation_id, branch_id, id) DEFERRABLE,
-    ADD FOREIGN KEY (conversation_id, turn_id, source_response_id, id)
-        REFERENCES responses(conversation_id, turn_id, id, message_id) DEFERRABLE;
+        REFERENCES turns(conversation_id, branch_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+-- Acknowledge a command when it is safe to show as queued, even if the
+-- workflow is offline. Only the wake-up to Temporal requires redelivery.
+CREATE TABLE conversation_commands (
+    conversation_id resource_id NOT NULL REFERENCES conversations(id),
+    command_seq bigint NOT NULL CHECK (command_seq > 0),
+    command_id resource_id NOT NULL CHECK (starts_with(command_id, 'cmd_')),
+    idempotency_key text COLLATE "C" NOT NULL CHECK (octet_length(idempotency_key) BETWEEN 1 AND 256),
+    request_hash bytea NOT NULL CHECK (octet_length(request_hash) = 32),
+    kind text NOT NULL CHECK (kind <> ''),
+    target_ids jsonb NOT NULL DEFAULT '{}',
+    receipt jsonb NOT NULL,
+    disposition text NOT NULL DEFAULT 'pending' CHECK (disposition <> ''),
+    applied_at timestamptz,
+    next_delivery_at timestamptz NOT NULL,
+    lease_until timestamptz,
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY (conversation_id, command_seq),
+    UNIQUE (conversation_id, command_id),
+    UNIQUE (conversation_id, idempotency_key)
+);
+CREATE INDEX inbox_pending ON conversation_commands (next_delivery_at, conversation_id, command_seq)
+    WHERE applied_at IS NULL;
+
+-- Reserve the message ID before the worker can determine its parent. Remove
+-- this payload on promotion or cancellation while retaining the command receipt.
+CREATE TABLE pending_inputs (
+    conversation_id resource_id NOT NULL,
+    command_seq bigint NOT NULL,
+    message_id resource_id NOT NULL UNIQUE CHECK (starts_with(message_id, 'msg_')),
+    client_message_id text COLLATE "C" NOT NULL CHECK (octet_length(client_message_id) BETWEEN 1 AND 256),
+    branch_id resource_id NOT NULL,
+    target_turn_id resource_id,
+    expected_head_id resource_id,
+    content text NOT NULL,
+    disposition text NOT NULL DEFAULT 'queued' CHECK (disposition <> ''),
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY (conversation_id, command_seq),
+    UNIQUE (conversation_id, client_message_id),
+    FOREIGN KEY (conversation_id, command_seq) REFERENCES conversation_commands(conversation_id, command_seq),
+    FOREIGN KEY (conversation_id, branch_id) REFERENCES branches(conversation_id, id),
+    FOREIGN KEY (conversation_id, branch_id, target_turn_id) REFERENCES turns(conversation_id, branch_id, id),
+    FOREIGN KEY (conversation_id, expected_head_id) REFERENCES messages(conversation_id, id)
+);
+
+-- Cleanup must still be retryable after purging the conversation row.
+CREATE TABLE cleanup_jobs (
+    conversation_id resource_id PRIMARY KEY CHECK (starts_with(conversation_id, 'cnv_')),
+    phase text NOT NULL CHECK (phase <> ''),
+    object_prefix text NOT NULL CHECK (object_prefix <> ''),
+    next_attempt_at timestamptz NOT NULL,
+    last_error_code text,
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL
+);
+CREATE INDEX cleanup_due ON cleanup_jobs (next_attempt_at, conversation_id);
 
 DO $grants$
 BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'chatz') THEN
-        REVOKE ALL ON tasks, turns, steps, attempts, responses FROM chatz;
-        GRANT SELECT, INSERT ON tasks, turns, steps, attempts, responses TO chatz;
-        GRANT UPDATE (active_turn_id) ON conversations TO chatz;
-        GRANT UPDATE (state, priority, ready_seq, checkpoint_ref, wake_at, updated_at) ON tasks TO chatz;
-        GRANT UPDATE (current_head_id, state, active_step_id, ended_at, reason, updated_at) ON turns TO chatz;
-        GRANT UPDATE (status, active_attempt_id, result_ref, updated_at) ON steps TO chatz;
-        GRANT UPDATE (status, provider_request_id, model, usage, error_code, ended_at, updated_at) ON attempts TO chatz;
-        GRANT UPDATE (status, text_so_far, last_batch, last_event_seq, first_output_at, sealed_at, updated_at)
-            ON responses TO chatz;
+        REVOKE ALL ON turns, conversation_commands, pending_inputs, cleanup_jobs FROM chatz;
+        GRANT SELECT, INSERT ON turns, conversation_commands, pending_inputs, cleanup_jobs TO chatz;
+        GRANT UPDATE (state, ended_at, reason, updated_at) ON turns TO chatz;
+        GRANT UPDATE (disposition, applied_at, next_delivery_at, lease_until, updated_at)
+            ON conversation_commands TO chatz;
+        GRANT UPDATE (disposition, updated_at), DELETE ON pending_inputs TO chatz;
+        GRANT UPDATE (phase, next_attempt_at, last_error_code, updated_at) ON cleanup_jobs TO chatz;
     END IF;
 END;
 $grants$;

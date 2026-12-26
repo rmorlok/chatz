@@ -18,8 +18,16 @@ ordinary Go workflow functions for turns and activities for I/O.
 
 The tradeoff is that old histories must replay after deployment. Keep the
 coordinator small, roll over its history and version the agent separately.
-Uniqueness applies to the coordinator. [Timed-out activities can still run](https://docs.temporal.io/encyclopedia/detecting-activity-failures),
-so every output writer must prove that it still owns its attempt.
+[Timed-out activities can still run](https://docs.temporal.io/encyclopedia/detecting-activity-failures).
+A replacement worker may repeat a model call. Guard the durable result at the
+message boundary and allow an unfinished preview to be replaced.
+
+| Owner | State |
+| --- | --- |
+| Conversation workflow | Runnable and waiting tasks, scheduling order, agent versions, deadlines, current step and retry budget |
+| Model activity | Provider connection, response buffer and short-lived retry state |
+| Redis | Expiring in-flight draft and bounded stream for live viewers and reconnects |
+| Postgres | Accepted commands, queued inputs, user-visible turns and messages, access, lifecycle and later approvals and schedules |
 
 ## First demo
 
@@ -38,9 +46,10 @@ test. Fail clearly if unavailable. Local development can select a scripted mock
 provider behind the same streaming interface.
 
 Use a Go registry keyed by immutable agent name and version. Resolve the version
-on task creation and persist it through resumes and retries. Each version defines
-its prompt, input policy and model settings. Keep old definitions available for
-unfinished tasks. A missing version suspends the task with an operator diagnostic.
+on task creation and keep it in workflow state across resumes and retries.
+Each version defines its prompt, input policy and model settings. Keep old
+definitions available for unfinished tasks. A missing version suspends the
+task with an operator diagnostic.
 Keep provider conversation state disabled and construct the input from the
 authorized branch on every call. The model stream goes directly to the activity.
 This avoids introducing a second orchestrator or copying every delta into history.
@@ -54,42 +63,45 @@ milestones. The demo does not register those capabilities or run subagents.
 sequenceDiagram
     participant API as Go API
     participant DB as Postgres
-    participant Relay as Worker relays
     participant WF as Conversation workflow
     participant A as Go activities
     participant LLM as Fantasy model
-    API->>DB: Commit ordered command and wake-up
-    Relay->>WF: SignalWithStart commands_available
-    WF->>A: Apply pending commands and claim next step
-    A->>DB: Commit transition and active attempt ID
-    WF->>A: Stream one model call
+    participant R as Redis
+    API->>DB: Accept command and queued input
+    Note over DB,WF: Command relay signals commands_available via SignalWithStart
+    WF->>A: Apply input and start visible turn
+    A->>DB: Commit user message and running turn
+    A-->>WF: Turn, head, reserved answer ID and epochs
+    WF->>A: Generate answer
     A->>LLM: Open Responses stream
-    loop While attempt owns the step
+    loop While generating
         LLM-->>A: Text deltas
-        A->>DB: Commit event batch, snapshot and outbox
-        DB-->>Relay: Committed events in sequence
-        Relay-->>API: Publish through Redis for attached clients
+        A-->>R: Refresh draft and publish best-effort updates
+        R-->>API: Live events for authorized viewers
     end
-    opt Stop during generation
-        API->>DB: Fence attempt and record Stop together
-        Relay->>WF: commands_available
-        WF->>A: Request activity cancellation
+    alt Stop wins
+        API->>DB: Mark turn stopping and record Stop
+        Note over DB,WF: Command relay wakes workflow
+        WF->>A: Request cancellation
         A-->>LLM: Cancel provider context
+        A->>DB: Settle with available partial text or stopped status alone
+    else Completed
+        A->>DB: Save answer and advance head once
     end
-    A-->>WF: Return outcome and IDs
-    WF->>A: Reconcile durable outcome and choose next work
+    A-->>WF: Outcome and IDs
+    WF->>A: Reconcile follow-ups and turn status
 ```
 
 All branches share the Temporal Workflow ID `conversation/<conversation_id>`,
 for example `conversation/cnv_7Ks9mPqR2xvN3bXY`.
-Its Run ID may change on rollover. Neither ID identifies a response.
+Its Run ID may change on rollover. The reserved message ID identifies the answer.
 
 | Unit | Meaning |
 | --- | --- |
-| Task | A goal on a specific branch. May wait and resume across turns. |
-| Turn | One period of execution for a task. Maps to one AG-UI run. |
-| Step | One unit within a turn. A model step makes one model call per attempt. |
-| Attempt | One try at a step. Only the current `attempt_id` may commit output. |
+| Task | A workflow goal on a specific branch. May wait and resume across turns. |
+| Turn | A visible period of execution for a task. Maps to one AG-UI run. |
+| Step | One logical operation in the workflow, such as an LLM round. |
+| Generation | One provisional rendering of an answer. A restart gets a fresh generation ID in Redis. |
 
 Use the [Chatz ID prefixes](02-conversations.md#resource-ids) throughout the workflow.
 Pass IDs as case-sensitive strings. A browser subscription has no execution
@@ -102,11 +114,10 @@ workflow untouched. The API authorizes each attachment against current access.
    idempotency key, allocate the next conversation-local `command_seq`, insert
    `conversation_commands` and arrange outbox delivery. A duplicate returns
    the original receipt. Acknowledge acceptance only after commit.
-2. For Stop, archive and delete, invalidate the affected writers in that
-   same transaction. Revocation increments the owner's access epoch and
-   durably requests suspension across conversations. A stale Stop must match
-   the expected turn and any specified attempt before it can change anything.
-   Suspension and deletion also block new claims.
+2. Stop targets the current turn. Mark it stopping in the command transaction.
+   Archive and deletion close the conversation to new work and advance its
+   execution epoch. Revocation increments the owner's access epoch and
+   requests suspension across conversations.
 3. From the first message onward, the relay calls
    [SignalWithStartWorkflow](https://docs.temporal.io/develop/go/workflows/message-passing#signal-with-start)
    with the stable Workflow ID and `commands_available`. The signal is a hint.
@@ -120,45 +131,38 @@ workflow untouched. The API authorizes each attachment against current access.
    redelivering outstanding wake-ups. A delivered signal alone never marks a
    command applied. A new Temporal run always checks the inbox on entry.
 
-An accepted message is durable even if Temporal is unavailable. The UI can show
-it as queued. If an activity commits and loses its reply, its retry returns the
-recorded disposition. Use a stable operation ID for each transition and a unique
-constraint in Postgres. Never use a Temporal Run ID as an application dedupe key.
-
-The API receipt means *committed to the inbox*. It promises no immediate
-worker response. This is why a Signal suffices here. Use the command disposition
-and subsequent stream events to show progress. A [Temporal Update](https://docs.temporal.io/develop/go/workflows/message-passing)
-would require a responsive workflow worker for acknowledgement. Avoid two
-competing paths to admit the same command. Rename, read markers and other
-display-only changes do not wake the workflow. Archiving or deleting a never-used
-empty conversation needs no workflow either.
+An accepted message stays queued even if Temporal is unavailable. Use the
+command receipt and the resulting user-visible rows to recover from lost
+activity replies. The command relay only wakes the workflow. The worker
+publishes previews directly to Redis. Rename and read markers need no
+workflow wake-up. Archiving or deleting a never-used empty conversation
+needs no workflow either.
 
 ## Workflow loop
 
 Register a versioned workflow definition such as `Conversation.v1` with a typed
 input carrying the full `cnv_` ID and a small optional checkpoint. Keep
 workflow logic deterministic. Use Temporal time, timers, channels and selectors.
-Activities own Postgres, credentials, provider calls, blob I/O and ID generation.
+Activities own Postgres, Redis, credentials, provider calls, blob I/O and ID generation.
 Never draw random IDs in workflow code. Replay uses the IDs returned by activities.
-Persist IDs, queue positions, deadlines and outcomes in execution history. Keep
-prompts, transcripts, attachments and generated tokens out of it, including
+Keep IDs, queue positions, deadlines and compact outcomes in workflow state.
+Exclude prompts, transcripts, attachments and generated tokens from history,
 activity errors, heartbeat details, search attributes and logs.
 
 | Activity contract | Input from the workflow | Result recorded in Temporal |
 | --- | --- | --- |
-| Reconcile | Conversation ID, operation ID, cursor and finished step reference if any | Applied cursor, compact ready task references, gate state and next deadline |
-| Claim step | Task ID, expected branch head, agent version and operation ID | Turn, step, attempt and generation ownership identifiers, or a stale-claim result |
-| Stream model | Claimed IDs and expected ownership epochs | Saved response ID, terminal status, usage reference and sanitized failure classification |
-| Settle turn | Turn ID, expected head, command watermark and operation ID | Closed, continue with steering, suspended, or retry selection after new commands |
+| Reconcile | Conversation ID and cursor | Applied cursor, queued IDs, active turn and access state |
+| Start turn | Queued input, branch and expected head | Turn ID, promoted user message ID, reserved assistant message ID and epochs |
+| Generate answer | Turn, branch, expected head, message ID, agent version and epochs | Saved message ID or sanitized outcome |
+| Settle turn | Turn ID, expected head and command watermark | Closed, suspended, or a new head and reserved message ID for steering |
 
-Resolve a lost activity reply from the stored transition before doing new work.
-The workflow picks which task and step to request. The database can reject a
-stale claim without selecting an alternative. An activity that observes a newer
-command while trying to settle the turn returns control to the loop.
+Use the same reserved message ID for every retry of one assistant segment.
+Generate the ID in an activity before dispatch and keep it in the workflow.
+Recover an already promoted input by its stable message ID and associated
+turn. When settling, return to the loop if new commands affect the decision.
 
-The following Go pseudocode shows the ordering. `sync` reconciles a finished
-attempt and applies a page of commands via short idempotent activities. It
-checks the current execution fence even if the relevant command is on a later page.
+In this sketch, `sync` handles finished work and pending commands at workflow
+boundaries. The model streams independently without waking the loop for text.
 
 ```go
 func ConversationV1(ctx workflow.Context, in InputV1) error {
@@ -181,7 +185,7 @@ func ConversationV1(ctx workflow.Context, in InputV1) error {
             return s.closeOrContinue(ctx)
         }
         if s.active == nil && s.hasRunnableWork() {
-            s.claimAndStart(ctx) // revalidate, then keep the activity Future
+            s.startNext(ctx) // start or resume work and keep the activity Future
             continue
         }
         sel := workflow.NewSelector(ctx)
@@ -207,78 +211,78 @@ Use a cancellable context per step with [`WaitForCancellation: true`](https://do
 completion or timeout before releasing the slot. Record [activity heartbeats](https://docs.temporal.io/develop/go/activities/timeouts)
 on a bounded interval even while waiting for the first token. Set heartbeat,
 start-to-close and overall deadlines. Propagate cancellation to the provider and
-close the stream. Heartbeats can be throttled, so the database fence determines
-which writes are visible. A provider may continue billing briefly after Stop.
+close the stream. Heartbeats carry no text. A provider may continue billing
+briefly after Stop.
 
 ## Running a turn
 
 At most one task executes across all branches. Starting a turn checks ownership,
 suspension, branch head and applicable commands in a transaction. If unseen
-commands could affect selection, drain them first. Record the turn, its AG-UI
-run, input head and step before calling the provider. Claim an attempt with a
-fresh `att_` ID. Retrying the claim operation returns the same committed ID.
+commands could affect selection, drain them first. Promote the input and
+record the running turn on its branch. A running or stopping turn holds
+the conversation's single execution slot.
 
-The worker loads only the chosen parent chain, resolves permitted content, and
-builds the prompt from server-owned history. Use Fantasy's
+The worker loads the chosen message ancestry and builds the prompt from
+server-owned history. Call Fantasy's
 [`LanguageModel.Stream`](https://github.com/charmbracelet/fantasy/blob/main/model.go)
-inside the activity. Its stream exposes text boundaries, deltas, finish reason
-and usage. Keep the multi-step loop in Temporal. Fantasy's higher-level
-[agent loop](https://github.com/charmbracelet/fantasy/blob/main/agent.go)
-can execute tools before checking its step stop condition.
+inside the activity. Keep step selection in Temporal so steering and
+cancellation can take effect before the next action.
 
-Coalesce deltas by elapsed time or size, flushing the first useful text promptly
-and the final batch before completion. Each commit checks the active attempt,
-access, turn and branch under the same lock used for cancellation. Deduplicate
-each batch by attempt and ordinal. Allocate a per-conversation `event_seq` for
-each event and update the response snapshot and outbox atomically. A rejected
-write ends the obsolete stream. Never publish speculative text to Redis.
+**Preview.** Buffer text in the activity. Publish the first useful text
+promptly, then coalesce updates by time or size. Refresh an expiring draft
+in Redis and send live updates through a bounded Redis Stream. A fresh
+generation ID lets clients replace a preview after a worker restart. Use
+the Redis stream cursor for live updates and keep it separate from the
+durable change version used for read markers. The streaming loop performs
+no Postgres reads or writes and sends no tokens to Temporal. Bound Redis
+work so an outage cannot stall generation.
 
-Seal the immutable assistant message and advance the expected branch head
-once. Persist the step outcome alongside the final output. The activity returns only
-small references and status. The outbox delivers committed events to Redis.
-On reconnect, use the snapshot and ordered tail described in [Conversations](02-conversations.md).
-The [AG-UI SSE binding](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse)
-does not provide transport resumption. Attaching never starts a new turn.
+**Commit.** When a visible assistant segment is ready, save its complete
+text in one immutable message and advance the branch head in a short
+transaction. Check the enabled owner, access and execution epochs, current
+running turn, branch and expected head. Reuse an existing matching message
+after a lost acknowledgement. A stale worker cannot overwrite it. A model
+call with no user-visible result needs no SQL record. Return only IDs and
+status to Temporal. Notify viewers and discard the matching draft on a
+best-effort basis. The [snapshot and reconnect protocol](02-conversations.md#stream-and-recovery-protocol)
+gives committed messages precedence over previews. Attaching never starts work.
 
-**Steer** records input against the active interactive task. Let the current
-model call finish, then consume steering in command order before another action
-or final completion. Check for pending commands under the same conversation
-lock that ends the turn. A sealed step can still be followed by a new model
-step in that turn. Include the new instructions in that next step.
-If the turn already finished, handle the input as a new user turn. Never change
-an in-flight request or splice text into an immutable message.
+**Steer.** Queue input against the active interactive turn. Finish the current
+model call and save its answer before promoting the follow-up in command
+order. Check for unread commands under the lock used to finish the turn.
+If steering is pending, use the new head and a new message ID for the next
+segment of that turn. A follow-up after completion starts a new turn.
 
-**Stop** preserves the committed prefix as a stopped response in future context.
-Close open AG-UI message spans and report the [cancelled run outcome](https://docs.ag-ui.com/spec/1.0/events/lifecycle#cancelled-runs)
-once. A Stop between steps blocks the next claim. If turn completion committed
-first, return the existing terminal state.
+**Stop.** A stopping turn rejects normal completion and further steps.
+Cancel the provider and settle the turn after the activity ends or times
+out. A restricted settlement can save the available partial answer once
+from the worker buffer or a matching draft while access permits. If the
+draft was lost, show the stopped outcome without an empty message. Keep
+partial text out of Temporal history. If completion already won, return the
+existing result. Report a [cancelled run outcome](https://docs.ag-ui.com/spec/1.0/events/lifecycle#cancelled-runs)
+for a stopped turn when the viewer is attached.
 
 ## Recovery and retries
 
-Set `MaximumAttempts: 1` for the provider activity and disable hidden SDK retries.
-The coordinator decides whether to claim another attempt after checking the
-durable result. A lifecycle event alone does not count as visible answer content.
-Treat the first committed answer batch as visible, even if nobody was connected.
-As a starting policy, allow three total provider attempts within a two-minute
-retry window. Honor longer provider delays by ending with a retryable status
-rather than sleeping past the window. Keep the stream's own execution timeout
-separate from the deadline for admitting retries.
+Keep retry counts and backoff in the activity or workflow. Prefer a single
+bounded policy, with a Temporal timer for longer delays and provider retry
+hints where available. A worker crash can cost another model invocation and
+change the draft. Limit retries by both elapsed time and call count.
 
 | Failure or race | Recovery |
 | --- | --- |
-| Duplicate wake-up or command | Read past the cursor or return the existing receipt. |
-| Postgres unavailable | Retry short idempotent transitions with backoff. Do not dispatch more model work without a successful claim. |
-| Timeout, connection loss, 429 or transient 5xx before output | Fence the failed attempt. Retry within a bounded attempt and elapsed-time budget using a durable timer and provider retry hints. |
-| Invalid input, credentials or inaccessible model | Fail without automatic retry. Return a safe diagnostic and alert operators for configuration failures. |
-| Stream fails after visible output | Preserve the partial answer, mark interrupted and require explicit Retry. Never concatenate a replacement generation onto the prefix. |
-| Worker dies or activity times out | Reconcile the stored result first. If still open, invalidate its attempt and apply the same before/after-output rule. |
-| Completion acknowledgement lost | Reuse the terminal record. Do not reopen the stream or append a duplicate message. |
-| Redis or a subscriber fails | Continue writing Postgres. Replay the outbox or restore a snapshot and tail. |
-| Old worker writes after replacement | Reject its `attempt_id`, even if it finishes successfully. |
+| Duplicate command or wake-up | Return the existing receipt or read past the applied cursor. |
+| Timeout, network failure, 429 or transient 5xx | If still eligible, restart within budget. Replace the provisional text using a new generation ID. |
+| Invalid credentials or unsupported model | End with a safe diagnostic and avoid automatic retries. |
+| Worker dies or an activity times out | Check for a saved answer and current turn before repeating work. The new activity can regenerate the answer from the committed branch. |
+| Two workers finish the same segment | The first valid commit advances the head. Reconcile against its message ID and discard any competing preview. |
+| Postgres unavailable at completion | Retry saving the buffered answer within budget. If the worker loses it, reconcile before regenerating. |
+| Redis fails, a draft expires or the reader falls behind | Reload the authorized transcript and turn status, plus any matching draft. Live text may disappear until a new preview or the final answer arrives. |
+| Retry budget exhausted | Show the interrupted or failed turn. An explicit Retry starts a fresh turn under the branch rules. |
 
-Guarantees apply to committed output. A lost provider response before the first
-commit can still cost a second model invocation. An explicit Retry gets a fresh
-turn and follows the branch rules for regeneration.
+Live delivery is best effort. The durable outcome is the saved message or
+turn status. A missing draft or lost event never triggers a model call by
+itself.
 
 ## Later milestones for tasks and scheduling
 
@@ -295,21 +299,21 @@ stateDiagram-v2
     Running --> Stopped: User cancels
     Running --> Interrupted: Visible generation fails
     Running --> Failed: Retry budget exhausted
-    Interrupted --> [*]: Keep the original partial answer
+    Interrupted --> [*]: Keep any saved partial answer
     Failed --> Ready: Retry on the same branch
 ```
 
 Archive and revocation apply a conversation or account gate over this diagram.
-Preserve the reason each task was waiting. An explicit retry after visible
-output forks into another branch and gets a new task for that branch with a
-reference to the original. A failure before output can retry on the same branch
-if its head is unchanged.
+Preserve the reason each task was waiting. An explicit retry after a saved
+answer forks into another branch and gets a new task for that branch with a
+reference to the original. A failure without a saved answer can retry on the
+same branch if its head is unchanged.
 
 ### Tasks, suspension and human input
 
-Keep several tasks pending. Pick a ready task by priority, then FIFO within
-each class using durable ready order. Interactive input ranks first, answered
-approvals and clarifications second, agent continuations third and scheduled
+Keep pending tasks and their ready order in workflow state. Pick a ready
+task by priority, then FIFO within each class. Interactive input ranks first,
+answered approvals and clarifications second, agent continuations third and scheduled
 work last. At each step boundary, checkpoint a background task if interactive
 input is waiting. Close that turn with a cancelled outcome and a Chatz
 preemption reason, preserve completed work, and resume the task in a new turn.
@@ -318,10 +322,11 @@ an unrelated message in the same conversation.
 
 An approval, clarification or form closes the turn with an
 [AG-UI interrupt](https://docs.ag-ui.com/spec/1.0/basic/patterns/interrupt-resume).
-Persist the prompt, response schema, proposed action, task, branch, version and
-optional expiry. Release the slot while the task waits. The default wait is
-indefinite. Accept approval, edits, rejection or an answer only for the current
-request and authorized user. Validate edited values and recheck the proposal.
+Persist the prompt, response schema, proposed action, task ID, branch, version
+and optional expiry in Postgres. Release the slot while the task waits.
+The default wait is indefinite. Accept approval, edits, rejection or an
+answer only for the current request and authorized user. Validate edited
+values and recheck the proposal.
 Withdraw invalidated requests. Replays cannot approve twice. A valid answer
 readies the task for a new turn. Use AG-UI `resume` only for the latest
 interrupted run on that thread, covering every interrupt it raised. If another
@@ -334,8 +339,8 @@ fails its version check. Any required approval binds to the revised proposal.
 If an external action has an uncertain outcome, reconcile it before retrying.
 Do not automatically repeat a side effect.
 
-An agent can request a one-time follow-up without another user message. Persist
-its task and absolute UTC deadline, release the slot and arm a [durable timer](https://docs.temporal.io/develop/go/workflows/timers)
+An agent can request a one-time follow-up without another user message. Keep
+its task and UTC deadline in workflow state, release the slot and arm a [durable timer](https://docs.temporal.io/develop/go/workflows/timers)
 for the earliest actionable deadline. Replace it when deadlines change. A timer
 can fire while a model call runs. Enqueue all due tasks once, then let the
 normal scheduler choose at a safe boundary. A stale timer cannot override a
@@ -368,11 +373,12 @@ onto a different head or the branch currently open in the browser.
 
 ## Archive, revoke and delete
 
-Archive immediately fences output, requests cancellation and retains partial
-responses. Suspend all tasks, timers and schedules. Preserve pending approvals
-and original deadlines. On unarchive, recheck expiry, resume safe checkpoints,
-enqueue overdue one-shots once and skip missed recurrences. Leave an interrupted
-visible generation for explicit Retry. Recheck suspension on late dispatches.
+Archive blocks new message commits, requests cancellation and retains saved
+messages. An unfinished preview may disappear. Suspend all tasks, timers
+and schedules. Preserve pending approvals and original deadlines. On
+unarchive, recheck expiry, resume safe checkpoints, enqueue overdue one-shots
+once and skip missed recurrences. Leave an interrupted turn for explicit
+Retry. Recheck suspension on late dispatches.
 Persist the suspension interval before pausing Schedules, disarm workflow
 timers, and keep only the control loop awake for restore or deletion. Reconcile
 the latest desired state after a failed pause or an immediate unarchive. Expired
@@ -380,19 +386,22 @@ requests cannot be approved on restore. Reactivating a schedule must not backfil
 the archived period.
 
 Revocation invalidates login sessions and suspends work across the user's
-conversations. Check current user access on claims and writes so fan-out delay
-cannot leak output. Restoration must still respect archive state. Deletion is
-terminal. Disable schedules, invalidate pending decisions, settle cancellation
-and close the workflow. A delayed wake-up must find a deletion marker or absent
-conversation and exit without recreating it.
+conversations. Check access at dispatch and finalization. The API authorizes each
+attachment and rechecks access on stream heartbeats. End delivery on access
+loss even if workflow cancellation is delayed. Restoration must still respect
+archive state. Deletion is terminal. Disable schedules, invalidate pending
+decisions, settle cancellation and close the workflow. A delayed wake-up
+must find a deletion marker or absent conversation and exit without
+recreating it.
 
 ## History, rollout and tests
 
 At a safe step boundary, check `workflow.GetInfo(ctx).GetContinueAsNewSuggested()`. Drain signal
-channels, finish handlers and persist outstanding transitions before
+channels and finish outstanding activities and handlers before
 [Continue-As-New](https://docs.temporal.io/develop/go/workflows/continue-as-new).
-Carry compact versioned IDs, the cursor and deadlines. Rebuild from Postgres
-and re-arm timers on entry. Do not carry a live activity or stream across runs.
+Carry compact task IDs, versions, ready and waiting queues, the command cursor,
+retry budgets and deadlines. Reconcile visible state with Postgres and re-arm
+timers on entry. Do not carry a live activity or stream across runs.
 Check signals immediately before returning without yielding again.
 
 Deploy compatible activity readers before new writers. Use
@@ -405,8 +414,10 @@ requires a workflow task to notice a new target.
 Test the loop with Temporal's Go test environment and a scripted provider.
 Force rollover at a tiny history threshold, race Stop against final commit,
 deliver an out-of-order wake-up, steer a blocked model call, crash before and
-after visible output, and replay stored histories against the next worker.
-Exercise real Postgres locks and outbox recovery with two workers, a disconnected
-browser and a Redis restart. Assert a single terminal outcome, monotonic event
-order and no writes from fenced attempts. Later, time-skip pending decisions,
-archive across due dates, and change the branch head during background work.
+after saving the answer, and replay stored histories against the next worker.
+Exercise overlapping workers, disconnected readers, expiry and Redis loss.
+Verify that increasing the number of text chunks does not increase SQL calls.
+Allow lost previews and repeated model work. Assert one saved result per
+segment, no stale overwrite and no generation triggered by reconnect.
+Later, time-skip pending decisions, archive across due dates, and change the
+branch head during background work.

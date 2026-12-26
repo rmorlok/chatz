@@ -120,8 +120,8 @@ func (c *Conversations) SelectBranch(ctx context.Context, owner, conversation, b
 	})
 }
 
-// MarkSeen acknowledges explicit views only. The event writer must advance
-// last_event_seq in the same transaction as the durable event.
+// MarkSeen acknowledges saved changes on this branch. Live Redis cursors
+// are independent of these read markers.
 func (c *Conversations) MarkSeen(ctx context.Context, owner, conversation, branch id.ID, through int64) (int64, error) {
 	if through < 0 {
 		return 0, ErrInvalidConversation

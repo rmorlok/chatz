@@ -89,37 +89,31 @@ title returns the original conversation and initial branch IDs even after a
 rename or fork. Deletion hides the receipt as well as the history.
 
 Use `Snapshot` with an explicit branch ID or `id.Nil` for the saved preference.
-The snapshot includes all branch heads and the selected ancestry at one event
-sequence. Only `SelectBranch` changes the preference. Pass the snapshot's branch to
+The snapshot includes all branch heads and the selected ancestry at one saved
+version. Only `SelectBranch` changes the preference. Pass the snapshot's branch to
 `Append` or `Fork` to check its head and revision under lock. A stale writer gets
 a `BranchConflict` containing the current head and revision. Reload before
 deciding whether to retry. The runtime can insert messages but cannot update
 or delete them. Insert parents before children, including in bulk writes.
 
-`Append` is for idle history with no execution references. Migration 4
-preserves immutable version 3 messages that already carry a response ID
-without a turn. New response-backed messages must use the reserved message
-ID, the response's turn and that turn's branch.
+Use `Append` for idle history. Migration 4 adds an optional `messages.turn_id`
+to group saved segments and follow-ups. The existing `source_response_id`
+is an optional correlation key. Existing messages require no backfill.
 
 ### Execution and delivery
 
-Use `withExecution` for a single SQL transition. Pass the expected owner
-access epoch, conversation execution epoch and branch head. An empty branch
-requires an explicit `id.Nil` head. A nil claim requires an idle conversation.
-For an existing writer, supply the task, turn, step and attempt IDs issued at
-claim time. The repository locks the owner for share, then the conversation,
-branch and active execution rows for update. A failed ownership check prevents
-the callback from running. End the obsolete stream and discard uncommitted
-output. Keep all provider, Temporal, Redis and object storage calls outside
-these transactions.
+Use `withTurn` at a user-visible boundary. Pass `id.Nil` for the turn to
+start work in an idle conversation. To save a completed segment, pass the
+running turn ID, expected head and access and execution epochs. One running
+or stopping turn holds the slot across all branches. Keep provider, Temporal,
+Redis and storage calls outside the transaction.
 
-Use the locked conversation's `CommandSeq + 1` or `EventSeq + 1` on the
-next insert. For multiple events, number them consecutively in insertion
-order. PostgreSQL triggers reject gaps and advance the conversation counters
-and the affected branch's `last_event_seq` only on successful inserts.
-Skipped conflicts and rolled-back transactions consume no numbers. The
-runtime role cannot set these counters directly. `MarkSeen` clamps the
-acknowledgement to the branch and conversation bounds.
+Store queued input and its command receipt together. Increment `command_seq`
+in the acceptance transaction. Use `event_seq` and `branches.last_event_seq`
+for saved changes and read markers. The Redis stream has a separate cursor.
+The [streaming design](design/02-conversations.md#stream-and-recovery-protocol)
+keeps in-flight text and live updates out of PostgreSQL. Temporal or the
+activity owns retries and backoff.
 
 After archive, revocation or deletion, `stopClosedTurn` can mark the matching
 active turn as stopping. The turn retains its slot until cancellation settles.
