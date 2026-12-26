@@ -20,6 +20,7 @@ type NewMessage struct {
 	Disposition      string
 	SourceResponseID id.ID
 	ClientMessageID  *string
+	TurnID           id.ID
 }
 
 type Message struct {
@@ -32,17 +33,17 @@ type Message struct {
 
 func (*Message) cols() []string {
 	return []string{"id", "conversation_id", "origin_branch_id", "parent_id", "role", "content",
-		"disposition", "source_response_id", "client_message_id", "created_at"}
+		"disposition", "source_response_id", "client_message_id", "created_at", "turn_id"}
 }
 
 func (m *Message) fields() []any {
 	return []any{&m.ID, &m.ConversationID, &m.OriginBranchID, &m.ParentID, &m.Role, &m.Content,
-		&m.Disposition, &m.SourceResponseID, &m.ClientMessageID, &m.CreatedAt}
+		&m.Disposition, &m.SourceResponseID, &m.ClientMessageID, &m.CreatedAt, &m.TurnID}
 }
 
 func (m *Message) values() []any {
 	return []any{m.ID, m.ConversationID, m.OriginBranchID, m.ParentID, m.Role, m.Content,
-		m.Disposition, m.SourceResponseID, m.ClientMessageID, m.CreatedAt}
+		m.Disposition, m.SourceResponseID, m.ClientMessageID, m.CreatedAt, m.TurnID}
 }
 
 // Follow parent links, not origin_branch_id or timestamps. A fork shares the
@@ -84,18 +85,22 @@ func (m NewMessage) valid() bool {
 	return m.ID.ValidatePrefix(id.PrefixMessage) == nil &&
 		(m.Role == "user" || m.Role == "assistant") &&
 		validConversationText(m.Content) && validConversationText(m.Disposition) &&
+		(m.TurnID.IsNil() || m.TurnID.ValidatePrefix(id.PrefixTurn) == nil) &&
 		(m.SourceResponseID.IsNil() || m.SourceResponseID.ValidatePrefix(id.PrefixResponse) == nil) &&
 		(m.ClientMessageID == nil || validCorrelationKey(*m.ClientMessageID))
 }
 
-// Append atomically inserts a message and advances the expected branch.
-// A stale writer must reload the branch before attempting a different append.
+// Append advances idle history only. Execution-linked messages must pass
+// through withTurn and appendMessage in the same transaction.
 func (c *Conversations) Append(ctx context.Context, owner id.ID, expected Branch, input NewMessage) (Branch, error) {
-	if !input.valid() {
+	if !input.TurnID.IsNil() || !input.valid() {
 		return Branch{}, ErrInvalidConversation
 	}
 	var result Branch
 	err := c.changeHistory(ctx, owner, expected, func(tx DB, current Conversation, b Branch) error {
+		if err := lockTurn(ctx, tx, b, id.Nil); err != nil {
+			return err
+		}
 		var err error
 		result, err = appendMessage(ctx, tx, current, b, input, c.timestamp())
 		return err

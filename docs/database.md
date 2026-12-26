@@ -89,17 +89,38 @@ title returns the original conversation and initial branch IDs even after a
 rename or fork. Deletion hides the receipt as well as the history.
 
 Use `Snapshot` with an explicit branch ID or `id.Nil` for the saved preference.
-The snapshot includes all branch heads and the selected ancestry at one event
-sequence. Only `SelectBranch` changes the preference. Pass the snapshot's branch to
+The snapshot includes all branch heads and the selected ancestry at one saved
+version. Only `SelectBranch` changes the preference. Pass the snapshot's branch to
 `Append` or `Fork` to check its head and revision under lock. A stale writer gets
 a `BranchConflict` containing the current head and revision. Reload before
 deciding whether to retry. The runtime can insert messages but cannot update
 or delete them. Insert parents before children, including in bulk writes.
 
-The history repository leaves command and event counters at zero. The future
-event writer must advance `conversations.event_seq` and the affected
-`branches.last_event_seq` in the event transaction. `MarkSeen` advances only
-the requested branch and clamps the acknowledgement to those committed bounds.
+Use `Append` for idle history. Migration 4 adds an optional `messages.turn_id`
+to group saved segments and follow-ups. The existing `source_response_id`
+is an optional correlation key. Existing messages require no backfill.
+
+### Execution and delivery
+
+Use `withTurn` at a user-visible boundary. Pass `id.Nil` for the turn to
+start work in an idle conversation. To save a completed segment, pass the
+running turn ID, expected head and access and execution epochs. One running
+or stopping turn holds the slot across all branches. Keep provider, Temporal,
+Redis and storage calls outside the transaction.
+
+Store queued input and its command receipt together. Increment `command_seq`
+in the acceptance transaction. Use `event_seq` and `branches.last_event_seq`
+for saved changes and read markers. The Redis stream has a separate cursor.
+The [streaming design](design/02-conversations.md#stream-and-recovery-protocol)
+keeps in-flight text and live updates out of PostgreSQL. Temporal or the
+activity owns retries and backoff.
+
+After archive, revocation or deletion, `stopClosedTurn` can mark the matching
+active turn as stopping. The turn retains its slot until cancellation settles.
+Call `enqueueCleanup` inside the soft-delete transaction. It requires a
+deleted conversation and records the private `conversations/<cnv_id>/`
+prefix. The job survives removal of the conversation. Retrying the enqueue
+preserves the current cleanup phase.
 
 ### Testing
 

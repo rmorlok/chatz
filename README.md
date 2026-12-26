@@ -70,5 +70,5 @@ checks. After changing configuration types, regenerate the schema with
 These proposals describe the target system and distinguish the first demo from later work.
 
 1. [Architecture and authentication](docs/design/01-architecture.md) covers trust boundaries, local development, the EKS deployment and what ships in the first demo.
-2. [Conversations and streaming](docs/design/02-conversations.md) defines the PostgreSQL model, branching, controls, event delivery and recovery after disconnects.
+2. [Conversations and streaming](docs/design/02-conversations.md) covers saved chat history in PostgreSQL, branching, controls and best-effort resume of live answers through Redis.
 3. [Agent execution](docs/design/03-agent-execution.md) describes the Temporal conversation workflow, model calls, task scheduling, approvals and recovery.

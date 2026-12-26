@@ -11,6 +11,18 @@ import (
 )
 
 // Exercise the constraints directly, bypassing the repository's owner and head checks.
+func schemaExec(t *testing.T, db DB, want, query string, args ...any) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), query, args...)
+	if want == "" {
+		require.NoError(t, err)
+		return
+	}
+	var pg *pgconn.PgError
+	require.ErrorAs(t, err, &pg, "query %s", query)
+	require.Equal(t, want, pg.Code, "%s", pg.Message)
+}
+
 func TestConversationConstraints(t *testing.T) {
 	db := dbtest.New(t)
 	const (
@@ -21,14 +33,7 @@ func TestConversationConstraints(t *testing.T) {
 	)
 	exec := func(want string, query string, args ...any) {
 		t.Helper()
-		_, err := db.ExecContext(t.Context(), query, args...)
-		if want == ok {
-			require.NoError(t, err)
-			return
-		}
-		var pg *pgconn.PgError
-		require.ErrorAs(t, err, &pg, "query %s", query)
-		require.Equal(t, want, pg.Code, "%s", pg.Message)
+		schemaExec(t, db, want, query, args...)
 	}
 
 	const message = `INSERT INTO messages (id, conversation_id, origin_branch_id, parent_id,

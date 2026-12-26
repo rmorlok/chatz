@@ -118,8 +118,8 @@ func TestBranchReadMarkers(t *testing.T) {
 	require.NoError(t, err)
 	fork, err := c.Fork(ctx, owner, source, source.HeadMessageID)
 	require.NoError(t, err)
-	// Simulate the high water marks that the event writer will commit with
-	// events. Until then, even a large acknowledgement must stay at zero.
+	// Before the first saved change is marked, even a large acknowledgement
+	// must stay at zero. Then simulate changes on the two branches.
 	seen, err := c.MarkSeen(ctx, owner, source.ConversationID, source.ID, 999)
 	require.NoError(t, err)
 	require.Zero(t, seen)

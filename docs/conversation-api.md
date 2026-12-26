@@ -53,7 +53,7 @@ Each account has its own key space.
 - `GET /api/conversations/{id}` resumes the saved branch. Add `?branch={branchId}`
   for a specific tab without changing the saved selection. The response contains
   the `conversation` summary, selected `branchId`, all `branches`, the selected
-  `messages` from oldest to newest and the conversation event cursor `through`.
+  `messages` from oldest to newest and the saved conversation version `through`.
   All fields come from one database snapshot.
 - Each branch has `id`, `headMessageId`, `revision`, `lastEventSeq` and
   `seenThrough`. An empty branch has a null head and an empty message list.
@@ -62,17 +62,19 @@ Each account has its own key space.
 
 ## Rename and acknowledge
 
-Revisions and event sequences are decimal strings so JavaScript can preserve
+Revisions and read markers are decimal strings so JavaScript can preserve
 the full database value. Send them back as strings.
 
 | Request | Example body | Result |
 | --- | --- | --- |
 | `PATCH /api/conversations/{id}` | `{"revision":"0","title":"Summer trip"}` | `204` on success. Use the conversation revision from the summary. Reload on conflict. |
-| `POST /api/conversations/{id}/seen` | `{"branchId":"brn_Q5mW3pR2xvN3bXY1","through":"0"}` | `200` with `{"seenThrough":"0"}`. Acknowledgements never move backward or exceed the selected branch's committed events. |
+| `POST /api/conversations/{id}/seen` | `{"branchId":"brn_Q5mW3pR2xvN3bXY1","through":"0"}` | `200` with `{"seenThrough":"0"}`. Acknowledgements never move backward or exceed the selected branch's latest saved change. |
 
 Acknowledge only after the user views the branch. Fetching a snapshot leaves
 read markers unchanged. These endpoints start no workflows or model calls.
-Event cursors stay at zero until event delivery is implemented.
+The read markers stay at zero until chat writes advance them. The planned
+[live stream](design/02-conversations.md#best-effort-reconnect) uses its own
+Redis cursor. Never pass a live cursor to `/seen`.
 
 ## Errors
 

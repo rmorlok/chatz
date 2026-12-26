@@ -93,16 +93,22 @@ func (s *ConversationSnapshot) readBranches(ctx context.Context, tx DB, owner, s
 	return nil
 }
 
+// Lock only after the owner and conversation in this transaction.
+func lockBranch(ctx context.Context, tx DB, owner, conversation, branch id.ID) (Branch, error) {
+	var b Branch
+	err := tx.QueryRowContext(ctx, branchHeads+" AND b.id = $3 FOR UPDATE OF b", owner, conversation, branch).
+		Scan(b.fields()...)
+	return b, conversationError(err)
+}
+
 func (c *Conversations) withBranch(ctx context.Context, owner, conversation, branch id.ID, fn func(DB, Conversation, Branch) error) error {
 	if branch.ValidatePrefix(id.PrefixBranch) != nil {
 		return ErrInvalidConversation
 	}
 	return c.withConversation(ctx, owner, conversation, func(tx DB, current Conversation) error {
-		var b Branch
-		err := tx.QueryRowContext(ctx, branchHeads+" AND b.id = $3 FOR UPDATE OF b", owner, conversation, branch).
-			Scan(b.fields()...)
+		b, err := lockBranch(ctx, tx, owner, conversation, branch)
 		if err != nil {
-			return conversationError(err)
+			return err
 		}
 		return fn(tx, current, b)
 	})
@@ -114,8 +120,8 @@ func (c *Conversations) SelectBranch(ctx context.Context, owner, conversation, b
 	})
 }
 
-// MarkSeen acknowledges explicit views only. The event writer must advance
-// last_event_seq in the same transaction as the durable event.
+// MarkSeen acknowledges saved changes on this branch. Live Redis cursors
+// are independent of these read markers.
 func (c *Conversations) MarkSeen(ctx context.Context, owner, conversation, branch id.ID, through int64) (int64, error) {
 	if through < 0 {
 		return 0, ErrInvalidConversation

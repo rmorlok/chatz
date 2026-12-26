@@ -11,8 +11,8 @@ The first demo implements private conversations, one visible branch, durable fol
 1. One user owns a conversation and every descendant. The server always checks ownership through a live conversation. Knowing a resource ID, Workflow ID, stream cursor or object key grants no access.
 2. A conversation has one Temporal Workflow ID, `conversation/<conversation_id>`, and one execution slot shared by all branches. Only one task can run. A task that waits for a timer or a person releases the slot.
 3. A branch is a named head of an immutable message graph. Its ancestry supplies context. Switching branches changes a viewer's selection without moving work. A task always belongs to its original branch.
-4. A task can span several turns. A turn runs until completion, a wait, preemption, cancellation or failure. A model step is one LLM round. Its attempts represent retries. The committed prefix of one attempt can never be combined with a replacement attempt.
-5. Three orderings serve separate purposes. `command_seq` orders accepted operations, `event_seq` orders observable changes, and parent links order the conversation shown to the model. Timestamps are display metadata.
+4. A task can span several turns. Temporal owns task order, steps and retries. Postgres records the visible turn and saved messages. A turn can contain several assistant messages when the user steers.
+5. `command_seq` orders accepted commands. Parent links order the transcript. `event_seq` is a version of saved conversation state for snapshots and read markers. Redis supplies an independent, temporary cursor for the live stream.
 6. Give each Chatz resource a stable, case-sensitive ID. Its prefix identifies the resource type. The random suffix carries no ordering or ownership information.
 
 ```mermaid
@@ -21,14 +21,11 @@ erDiagram
     CONVERSATION ||--|{ BRANCH : contains
     CONVERSATION ||--o{ MESSAGE : records
     MESSAGE o|--o{ MESSAGE : precedes
-    BRANCH ||--o{ TASK : anchors
-    TASK ||--o{ TURN : resumes
-    TURN ||--o{ STEP : contains
-    STEP ||--o{ ATTEMPT : retries
-    ATTEMPT ||--o| RESPONSE : streams
-    RESPONSE o|--o| MESSAGE : finalizes
+    BRANCH ||--o{ TURN : hosts
+    TURN o|--o{ MESSAGE : groups
     CONVERSATION ||--o{ COMMAND : accepts
-    CONVERSATION ||--o{ EVENT : publishes
+    COMMAND ||--o| PENDING_INPUT : queues
+    BRANCH ||--o{ PENDING_INPUT : receives
 ```
 
 ## Resource IDs
@@ -46,13 +43,13 @@ Follow [AuthProxy's `apid` generator](https://github.com/rmorlok/authproxy/blob/
 
 Implement a Chatz-local `internal/id` package with a string-backed `ID`, registered prefix constants, `New`, `Parse` and `ValidatePrefix`. AuthProxy's package is internal to its Go module. Draw each suffix character uniformly with `crypto/rand`. Generate IDs in the API, CLI or activities and reuse the committed IDs on idempotent retries. Validate the expected prefix and exact suffix shape at input boundaries. A message endpoint, for example, accepts `^msg_[0-9A-Za-z]{16}$` for a message ID.
 
-Keep natural and composite keys where specified. Sequence numbers, batch ordinals and stream cursors remain numeric. Client correlation keys and deterministic operation keys retain their existing semantics. Preserve external identifiers such as OIDC subjects, AuthProxy actor IDs and Temporal Run IDs verbatim. Generate session and invitation secrets independently of their public row IDs.
+Prefixes also apply to transient resources. A workflow task, a model step or a Redis draft needs no corresponding SQL table. Represent database sequences as decimal strings on the wire. Treat Redis cursors as opaque strings. Client correlation keys and deterministic operation keys retain their existing semantics. Preserve external identifiers such as OIDC subjects, AuthProxy actor IDs and Temporal Run IDs verbatim. Generate session and invitation secrets independently of their public row IDs.
 
 ## PostgreSQL model
 
 Store resource primary and foreign keys as `text COLLATE "C"` with case-sensitive comparisons. Use `sql.Scanner` and `driver.Valuer` to round-trip IDs. Map the empty Go ID to SQL `NULL` for optional references and reject it for required IDs. Use `timestamptz` in UTC, `bigint` for counters and versioned `jsonb` for structured data.
 
-These logical migrations omit common `id`, `created_at` and mutable-row `updated_at` columns where obvious. Give each row a primary key. Add composite foreign keys through `(conversation_id, id)` for child references, including heads, parents, tasks, messages and turns. This prevents attaching content from a different conversation. Validate the branch and task association on every transition.
+These logical migrations omit common `id`, `created_at` and mutable-row `updated_at` columns where obvious. Give each row a primary key. Add composite foreign keys through `(conversation_id, id)` for child references, including heads, parents, messages and turns. This prevents attaching content from a different conversation. Check the current turn and branch before committing a result.
 
 ### Accounts and access
 
@@ -70,53 +67,33 @@ Implement the [login protocol](01-architecture.md#invitations-and-browser-login)
 
 | Relation | Important fields and constraints |
 | --- | --- |
-| `conversations` | `owner_id, creation_key, creation_hash, title, title_source, last_activity_at, archived_at, deleted_at, revision, command_seq, applied_through, event_seq, execution_epoch, active_turn_id`. Unique `(owner_id, creation_key)`. Initialize counters to zero. `applied_through <= command_seq` |
-| `branches` | `conversation_id, forked_from_id, fork_point_message_id, head_message_id, revision`. Initial empty branch has a null head. Use a nullable head FK to bootstrap it |
-| `messages` | `conversation_id, origin_branch_id, parent_id, role, content, disposition, turn_id, source_response_id, client_message_id`. One immutable row per committed user or assistant message. Roots have no parent. Unique non-null source response and client message IDs per conversation |
+| `conversations` | `owner_id, creation_key, creation_hash, title, title_source, last_activity_at, archived_at, deleted_at, revision, command_seq, applied_through, event_seq, execution_epoch`. Unique `(owner_id, creation_key)`. Initialize counters to zero. `applied_through <= command_seq` |
+| `branches` | `conversation_id, forked_from_id, fork_point_message_id, head_message_id, revision, last_event_seq`. Initial empty branch has a null head. Use a nullable head FK to bootstrap it |
+| `messages` | `conversation_id, origin_branch_id, parent_id, role, content, disposition, turn_id, source_response_id, client_message_id`. One immutable row per committed user or assistant message. Roots have no parent. Optional source response and client message IDs are correlation keys unique within the conversation |
 | `pending_inputs` | `conversation_id, command_seq, message_id, branch_id, target_turn_id, expected_head_id, content, disposition`. Reserve a message ID on acceptance. Resolve its parent when admitted. Remove the pending payload after promotion or cancellation |
-| `responses` | `conversation_id, attempt_id UNIQUE, message_id, parent_id, status, text_so_far, last_batch, last_event_seq, first_output_at, sealed_at`. A mutable rendering snapshot until sealed. Reserve its final `msg_` ID before streaming |
 | `conversation_views` | `user_id, conversation_id, last_branch_id`. An explicit URL selection wins over this preference. Keep tab-local selection independent |
-| `branch_views` | Primary key `(user_id, conversation_id, branch_id)`. `seen_through` records the highest event explicitly viewed on that branch. A connection's delivery cursor cannot acknowledge an unread branch |
+| `branch_views` | Primary key `(user_id, conversation_id, branch_id)`. `seen_through` records the latest saved change explicitly viewed on that branch. A connection's delivery cursor cannot acknowledge an unread branch |
 
 A new conversation and its empty branch commit together. No workflow runs until the first message. Derive the initial title locally from the first prompt's first meaningful line, strip formatting and truncate safely. A user rename sets `title_source=manual` and takes precedence. This avoids a second paid call for the title.
 
-List active and archived conversations separately. Keyset-page by `(last_activity_at DESC, id DESC)` with corresponding partial indexes on `owner_id` and visibility. Advance activity on meaningful input and answers, never per token. Project running, waiting and latest completion from durable task and turn states. Mark a completion unread until a viewer actually acknowledges it. Refresh the sidebar on focus, terminal events and a lightweight conditional list poll for other conversations. A branch with unseen work links to that branch.
+List active and archived conversations separately. Keyset-page by `(last_activity_at DESC, id DESC)` with corresponding partial indexes on `owner_id` and visibility. Advance activity on meaningful input and answers, never per token. Use turn state, queued inputs and later open approvals to show progress. Mark a completion unread until a viewer actually acknowledges it. Refresh the sidebar on focus, terminal events and a lightweight conditional list poll for other conversations. A branch with unseen work links to that branch.
 
 ### Execution and delivery
 
+Migration 4 adds four tables. Use a database record when a user needs the result after the browser, activity or Redis restarts.
+
 | Relation | Important fields and constraints |
 | --- | --- |
-| `tasks` | `conversation_id, branch_id, origin, source_task_id, agent_name, agent_version, state, priority, ready_seq, checkpoint_ref, wake_at`. Ready order uses a durable sequence. Preserve wait state separately from conversation suspension |
-| `turns` | `conversation_id, branch_id, task_id, input_head_id, current_head_id, agent_version, state, active_step_id, started_at, ended_at, reason`. The full `trn_` ID doubles as the AG-UI run ID |
-| `steps` | `conversation_id, turn_id, ordinal, kind, input_head_id, status, active_attempt_id, result_ref`. Unique `(turn_id, ordinal)` |
-| `attempts` | `conversation_id, step_id, ordinal, execution_epoch, owner_access_epoch, status, provider_request_id, model, usage, error_code, started_at, ended_at`. Unique `(step_id, ordinal)`. Each new provider call gets a new attempt ID |
-| `conversation_commands` | Primary key `(conversation_id, command_seq)`. `command_id, request_hash, kind, target_ids, payload_ref, receipt, disposition, applied_at, next_delivery_at, lease_until, signalled_through`. Unique `(conversation_id, command_id)`. Durable inbox and wake-up outbox |
-| `transitions` | Unique `(conversation_id, operation_id)`. Store the committed result IDs and status so an activity retry after a lost acknowledgement can return the same result |
-| `conversation_events` | Primary key `(conversation_id, event_seq)`. `event_id, branch_id, turn_id, attempt_id, kind, schema_version, payload, published_at, expires_at`. The same row serves as event and Redis publication outbox |
-| `response_batches` | Primary key `(attempt_id, ordinal)`. `content_digest, first_event_seq, last_event_seq`. Deduplicate a batch even when it creates multiple events |
-| `cleanup_jobs` | Unique `conversation_id`, `phase, object_prefix, next_attempt_at, last_error_code`. Survives deletion of the conversation row until cleanup is complete |
+| `turns` | `conversation_id, branch_id, input_head_id, state, started_at, ended_at, reason`. One visible run, identified by `trn_`. A partial unique index allows one running or stopping turn per conversation across branches. The running row identifies the current turn |
+| `conversation_commands` | Primary key `(conversation_id, command_seq)`. `command_id, idempotency_key, request_hash, kind, target_ids, receipt, disposition, applied_at, next_delivery_at, lease_until`. Unique command ID and idempotency key per conversation. A receipt survives workflow downtime and HTTP retries |
+| `pending_inputs` | One queued user message per command, as described above. Store text only while waiting for admission or withdrawal |
+| `cleanup_jobs` | One row per deleted conversation with `phase, object_prefix, next_attempt_at, last_error_code`. Retain the job until external cleanup finishes even after removing the conversation row |
 
-Enforce execution ownership in PostgreSQL as well as in the workflow. Illustrative migration fragments follow.
+Keep `messages.turn_id` optional for existing history. Use it to associate promoted user instructions and saved assistant segments with the turn on their original branch. The assistant's reserved `msg_` ID stays stable through retries of that segment. A message can be saved without recording a provider request. Keep retry decisions, call counts, deadlines and backoff in the activity or workflow.
 
-```sql
-CREATE UNIQUE INDEX one_active_turn
-    ON turns (conversation_id)
-    WHERE state IN ('running', 'stopping');
+At a durable boundary, lock the enabled owner for share, then the conversation, branch and relevant turn for update. Check access and execution epochs and expected head before saving an answer. A revocation takes the conflicting owner lock. Separate conversations can progress concurrently. After access closes, restrict changes to cancellation and cleanup. Keep network calls outside SQL transactions. See the [shared SQL conventions](01-architecture.md#implementation-conventions).
 
-CREATE UNIQUE INDEX one_live_attempt
-    ON attempts (step_id)
-    WHERE status IN ('claimed', 'streaming');
-
-CREATE INDEX inbox_pending
-    ON conversation_commands (next_delivery_at, conversation_id, command_seq)
-    WHERE applied_at IS NULL;
-
-CREATE INDEX events_unpublished
-    ON conversation_events (conversation_id, event_seq)
-    WHERE published_at IS NULL;
-```
-
-Use a stable lock order for access and chat writes. Check the enabled owner under a shared row lock, then lock the conversation, then the affected branch and execution rows. A revocation takes the conflicting owner lock. Distinct conversations can still write concurrently. A separate internal path can settle cancellation, seal existing prefixes, suspend work or purge data for disabled owners and archived or deleted conversations. It cannot admit new work or extend generated content. Do not hold these transactions open during network calls. Use the [shared SQL conventions](01-architecture.md#implementation-conventions) for all repositories.
+Advance `event_seq` and the affected `branches.last_event_seq` alongside meaningful changes such as a saved answer or terminal status. These counters support unread markers. Text chunks, retries and live presence never change them. The SQL work for an answer is independent of how many chunks the provider sends.
 
 ### Later migrations
 
@@ -139,8 +116,8 @@ flowchart LR
 
 Appending inserts a fresh message whose parent equals the current head, then conditionally advances that head and revision in the same transaction. Only existing ancestors can be parents. No in-place edits of content or parent IDs. Serialize concurrent commands and reject a stale explicit fork point or revision with `409` and the current head.
 
-- **Edit U2** creates B at A1 and appends U3. **Regenerate A2** creates C at U2 and generates A4. A remains intact. A retry of a failed answer with a visible prefix uses this same fork rule. With no output, start a new turn from the unchanged input. A minimal Retry action can select its new branch before the complete branch picker ships.
-- **Context** walks from the turn's chosen head to the root, orders those ancestors oldest first and adds the versioned system prompt. Include a user-stopped partial answer with an interrupted marker. A failed prefix remains visible on its original path. Exclude that failed attempt from the retry request. Exclude inspector data, UI activity, other branches, other conversations and secret metadata.
+- **Edit U2** creates B at A1 and appends U3. **Regenerate A2** creates C at U2 and generates A4. A remains intact. A retry of a saved partial answer follows the same fork rule. If only provisional text was shown, start a new turn from the unchanged input. A minimal Retry action can select its new branch before the complete branch picker ships.
+- **Context** walks from the turn's chosen head to the root, orders those ancestors oldest first and adds the versioned system prompt. Include a user-stopped partial answer with an interrupted marker. A failed prefix remains visible on its original path. Exclude the saved partial answer from the retry request. Exclude inspector data, UI activity, other branches, other conversations and secret metadata.
 - **Long context** reserves output capacity first. Start with a bounded history of complete exchanges and indicate any omitted context to the user. Reject an oversized latest input explicitly. A later summarization step can replace older context. No account-level memory.
 - **Deferred work** stays on the originating conversation and branch. At resumption, read the latest head of that branch, re-evaluate stale plans and append using a head check. Never move work to the branch that happens to be open on the screen.
 
@@ -152,14 +129,14 @@ All routes below use the authenticated Chatz origin and an `/api` prefix. Comman
 | --- | --- |
 | `POST /conversations` | `201` with conversation and empty branch IDs. Use a unique owner-scoped creation key |
 | `GET /conversations?archived=false&after=…` | Owned sidebar summaries and next cursor |
-| `GET /conversations/{id}?branch=…` | Consistent snapshot with heads, selected ancestry, queued inputs, open response, task states, active turn and `through` event sequence |
+| `GET /conversations/{id}?branch=…` | Saved heads, selected ancestry, queued inputs, current turn and `through` version. Optionally include a matching Redis draft and `streamCursor` |
 | `PATCH /conversations/{id}` | Version-checked title change |
 | `POST /conversations/{id}/messages` | Submit `branchId`, `expectedHeadId`, a client message ID, text and optional observed `turnId`. Return `202` with the reserved message ID, command ID and sequence |
-| `POST /conversations/{id}/turns/{turnId}/stop` | Target the expected active generation. Return stopping or the existing terminal state. A stale request never cancels another turn |
-| `POST /conversations/{id}/turns/{turnId}/retry` | Retry a terminal turn from its last model step's input head, even when there is no assistant message. Fork if output was visible or the branch has since advanced. Reuse the receipt on repeated requests |
+| `POST /conversations/{id}/turns/{turnId}/stop` | Target the specific active turn. Return stopping or the existing terminal state. A stale request never cancels another turn |
+| `POST /conversations/{id}/turns/{turnId}/retry` | Retry from the saved input of the affected segment. Fork if an answer was saved or the branch has since advanced. Reuse the receipt on repeated requests |
 | `POST /conversations/{id}/commands/{commandId}/cancel` | Withdraw a queued input using a conditional pending-to-cancelled transition. If admission won the race, return `409` with the turn ID. Never implicitly stop it |
-| `GET /conversations/{id}/events?after=…` | Follow a conversation's committed events via SSE. Starting a subscription produces no workflow command |
-| `POST /conversations/{id}/seen` | Advance the specified branch's `seen_through` monotonically, up to a committed sequence on that branch |
+| `GET /conversations/{id}/events?after=…` | Follow the best-effort live stream via SSE using the Redis cursor. Starting a subscription produces no workflow command |
+| `POST /conversations/{id}/seen` | Advance the specified branch's `seen_through` monotonically, up to the last saved change on that branch |
 | `POST /conversations/{id}/archive` or `POST /conversations/{id}/unarchive` | Commit the visibility and suspension gate immediately. Report asynchronous settling status separately |
 | `DELETE /conversations/{id}` | Hide immediately and enqueue cleanup. Return `202`. Subsequent reads behave as missing |
 
@@ -167,11 +144,11 @@ Reject unauthenticated access with `401`. Return `404` for inaccessible resource
 
 ### Command ordering and races
 
-1. In one transaction lock the live owner and conversation, deduplicate, validate branch and target IDs, increment `command_seq`, store the pending input and command, and append a queued-status event. Make receipt and sequence visible on commit. Use transactional counters so a rolled-back write does not create a gap.
-2. A worker claims due notifications with a short lease. Deliver `commands_available` using [Signal-With-Start](https://docs.temporal.io/develop/go/workflows/message-passing) and record the high-water mark notified. Delivery is at least once. Retry lost acknowledgements and redrive a stalled inbox. The workflow fetches all committed commands after `applied_through`, even when a later notification arrived first. Mark terminal dispositions and advance the cursor contiguously. A command may be applied to a pending queue before it is admitted to a turn.
+1. In one transaction authorize the owner, lock the conversation, deduplicate and validate the target. Advance `command_seq`, store the command receipt and reserve any queued input. Return the receipt after commit. A queued-status notification to Redis is optional.
+2. A worker leases due commands and wakes the coordinator with [Signal-With-Start](https://docs.temporal.io/develop/go/workflows/message-passing). Coalesce notifications, retry missed wake-ups and fetch commands after `applied_through` in order. Commit dispositions and advance the cursor with the resulting state. Moving a command into the pending queue can precede its admission to a turn.
 3. If idle, promote the input to a user message and start a task. During an interactive round on the same branch, reserve a follow-up as steering. Display it as queued. Seal the current assistant segment, then append the accepted instructions in sequence before any next model call or action. A follow-up reaching the lock after the turn closes starts a new turn. Permit that specific race when the observed turn produced the new head and no unrelated append intervened. Otherwise surface a conflict.
 4. Input for another branch starts a separate queued task. Interactive input arriving during background work preempts it at the next safe step boundary. Never insert a user's new text into an unrelated task's model request.
-5. Stop bypasses normal queuing. Check the target turn and expected active attempt when present, set `stopping` and revoke its write permission in the command transaction. Between steps, Stop still closes the specified turn and prevents another step from starting. If a terminal turn commit won the lock first, return that outcome without changing it. Cancellation then settles in Temporal. Keep the prefix, mark it stopped and make it model-visible. With no text, show status without an empty assistant bubble. Unconsumed user instructions remain queued as a subsequent turn, visibly cancellable before dispatch.
+5. Stop bypasses normal queuing. Check the targeted turn and set it to `stopping` in the command transaction. Return an existing terminal result if completion won first. Stop prevents further normal saves and new steps. Cancel the activity and save any available prefix once during settlement if access permits. Keep unconsumed user instructions queued and cancellable.
 
 ## Stream and recovery protocol
 
@@ -179,72 +156,73 @@ Use [AG-UI 1.0 lifecycle and message events](https://docs.ag-ui.com/spec/1.0/eve
 
 The [standard POST/SSE binding](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse) cannot re-enter a broken run. Chatz separates command acceptance and attachment. The React adapter unwraps AG-UI payloads, handles Chatz lifecycle changes itself, and restores open spans from a snapshot before applying additional deltas. An arbitrary AG-UI HTTP client requires this adapter.
 
-### Worked example of steering and Stop
-
-| Boundary | Durable effect | What the viewer sees |
-| --- | --- | --- |
-| Send U1 | Promote the input on branch A. Start task T and turn R, then claim step 1 | One user bubble and a working indicator |
-| U2 arrives during step 1 | Queue U2 against R. Leave the model request unchanged | A queued follow-up alongside the streaming answer |
-| Step 1 finishes | Seal A1, promote U2 as its child, then claim step 2 from that head | U1 → A1 → U2, and a new assistant segment in R |
-| Stop wins during step 2 | Fence its attempt, seal the committed A2 prefix, close R once | U1 → A1 → U2 → A2 (stopped) |
-| Send U3 | Use A2 as parent and include its stopped prefix in the next turn's context | The user can continue the thought without losing visible text |
-
-### One commit before publication
+### Live previews in Redis
 
 ```mermaid
 sequenceDiagram
-    participant A as Streaming activity
+    participant A as Model activity
     participant DB as PostgreSQL
-    participant R as Worker relay
-    participant S as Redis Stream
+    participant R as Redis
     participant API as API
     participant UI as Browser
-    A->>DB: Check attempt, append batch and update snapshot
-    DB-->>A: Committed event sequence
-    R->>DB: Claim next unpublished events
-    R->>S: XADD with explicit sequence
-    R->>DB: Mark publication after acknowledgement
-    UI->>API: Load branch snapshot
-    API->>DB: Read snapshot at sequence N
-    API-->>UI: Transcript and through N
-    UI->>API: Attach after N
-    API->>S: XREAD from N-0
-    alt Cache gap or unavailable
-        API->>DB: Backfill after N or require snapshot
+    A->>DB: Read authorized turn and history
+    loop While generating
+        A->>A: Append text to memory
+        A-->>R: Send live deltas and refresh expiring draft
+        R-->>API: Bounded stream
+        API-->>UI: SSE preview
     end
-    API-->>UI: Ordered events after N
+    A->>DB: Save one assistant message and advance branch head
+    A-->>R: Notify viewers and expire matching draft
+    UI->>API: Reconnect or refresh
+    API->>DB: Authorize and read saved state
+    API->>R: Look up matching draft if still running
+    API-->>UI: Saved transcript plus optional preview
 ```
 
-Flush the first text promptly. As an initial tuning point, group later deltas for at most 50 ms or 4 KiB, then flush on any boundary. Each transaction verifies owner epoch, conversation epoch and visibility, active turn, expected branch head, step and current `attempt_id`. The activity can write only while that attempt owns the step. A stale producer closes its provider stream.
+The activity buffers the answer in memory. Send the first useful text promptly and coalesce later deltas by time or size. No PostgreSQL reads, writes, outbox rows or Temporal signals occur in the text loop. Use two short-lived Redis structures.
 
-Deduplicate `(attempt_id, ordinal)` before updating text. A repeated ordinal must carry the same digest. The next accepted ordinal extends `text_so_far`, allocates contiguous event sequences, and commits the projection, batch receipt and events together. Seal exactly once into `messages` and advance the branch head conditionally. A lost commit reply is resolved by reading the receipt. A model call with no persisted content can be retried under a new attempt. Once content is committed, only explicit Retry may replace it.
+| Key | Contents and lifetime |
+| --- | --- |
+| `chatz:draft:{conversation_id}:<turn_id>` | Latest preview with branch, expected parent, reserved message ID, generation ID, text so far and corresponding stream cursor. Refresh periodically and expire after inactivity |
+| `chatz:events:{conversation_id}` | A bounded Redis Stream of AG-UI deltas and Chatz status changes. Use Redis-assigned stream IDs, trim by size and expire idle streams. Each subscriber reads independently |
 
-**Sealing a step and ending a turn are separate decisions.** After sealing a successful assistant segment, check for accepted steering under the conversation lock before committing the terminal turn. If commands remain unread, reconcile them first. When steering is pending, advance the head with those inputs and start another step in the same turn. Otherwise close the turn and append the terminal event in one transaction. A Stop ordered before that transaction wins even if the step already sealed.
+Use a new generation ID for each restart of a segment. Replace the old draft and reset the preview when the generation changes. Scope updates and cleanup to the matching generation so a late worker cannot clear its successor's draft. A best-effort stream needs no SQL publication relay or transactional coordination with the draft key. Use short timeouts. If Redis is unavailable, continue generating in memory, then save the finished message normally. A Redis outage alone never restarts a model call.
 
-The relay publishes each conversation in sequence to `chatz:events:{conversation_id}` using Redis stream ID `<event_seq>-0`. Lease per conversation and send the lowest unpublished sequence first. On ambiguous acknowledgement verify an existing ID and digest before marking published. If the stream has been trimmed or lost, use the database recovery path. A slow or failed relay cannot stall model commits. Use independent [XREAD](https://redis.io/docs/latest/commands/xread/) cursors for viewers. Consumer groups would distribute events among tabs.
-
-In this example, `GET /api/conversations/cnv_7Ks9mPqR2xvN3bXY/events?after=41` returns the following frame. Decimal strings preserve 64-bit sequence values in JavaScript.
+For example, a live SSE frame can look like this.
 
 ```text
-id: 42
+id: 1740000000000-0
 event: agui
-data: {"v":1,"seq":"42","branchId":"brn_Q5mW3pR8tH2zN6kL","turnId":"trn_x7Cq5Gm2L9paB4Vr","attemptId":"att_6bFxYQ8v3PLd0cTm","event":{"type":"TEXT_MESSAGE_CONTENT","messageId":"msg_Zp72M4skWq8v3TNf","delta":"Friday"}}
+data: {"v":1,"branchId":"brn_Q5mW3pR8tH2zN6kL","turnId":"trn_x7Cq5Gm2L9paB4Vr","generationId":"rsp_6bFxYQ8v3PLd0cTm","event":{"type":"TEXT_MESSAGE_CONTENT","messageId":"msg_Zp72M4skWq8v3TNf","delta":"Friday"}}
 
 ```
 
-- Open a turn with `RUN_STARTED`. A text segment uses `TEXT_MESSAGE_START`, ordered `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. A steered turn may have multiple segments. Record the queued and promoted user messages separately in Chatz events.
-- Emit one terminal event. Use `RUN_FINISHED` for success, with a cancelled outcome for a clean Stop, or an interrupt outcome for later human input. Close open spans first. Use `RUN_ERROR` for a failed run with a safe code. A dropped socket is none of those outcomes.
-- Other envelopes carry queued input, branch head, attempt, task state, usage and visibility changes. Apply events for inactive branches to their own cache or mark those caches stale. Advance the conversation cursor across every frame. Fetch inspector details separately under the deployment flag.
+Open a turn with `RUN_STARTED`. Each visible segment uses `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. Close spans before reporting `RUN_FINISHED` with the outcome or `RUN_ERROR` with a safe code. Chatz frames cover queued input, turn status and refresh hints. Viewers can miss any frame, including the last. Keep inspector details out of the live stream.
 
-### Reattach without gaps
+### Saving an answer, steering and Stop
 
-1. Build the snapshot and `through=N` from a single read-only repeatable-read transaction. Include the current partial message and open run state. Store the cursor only with the client state it describes. A cold reload starts with a snapshot.
-2. Request `after=N`. Automatic SSE reconnect can supply `Last-Event-ID` as a Chatz extension. Use the last applied cursor for an explicit reconnect. Return only events beyond it. Disable proxy buffering and send comment heartbeats. Bound slow-client queues and disconnect a lagging viewer so it can reattach.
-3. Drop duplicates at or below the applied cursor. On a jump, stop applying deltas and fetch the missing contiguous range from PostgreSQL. Compare the durable high-water mark on idle reads to catch a lost final event even when no newer Redis entry arrives. Fall back to bounded database reads with backoff during Redis outages.
-4. If events expired, the cursor is ahead of the server or the client lacks the required baseline, send a `reset` control and close. Reload the snapshot, replace local state and attach at its cursor. Never append a full snapshot to an old partial answer.
-5. Recheck authorization during streaming. End streams on logout, revocation or deletion. On archive show suspended state and detach. The adapter binds server cancellation only to explicit Stop. Navigating away, refreshing or losing connectivity releases the HTTP reader.
+Save each completed assistant segment once as an immutable message using the ID reserved in workflow state. Advance the expected head in the same transaction. If a worker loses confirmation, look up the message by ID and verify its turn and branch before repeating work. Competing workers can repeat a model call, but only one can advance the same head. The saved result takes precedence over every draft.
 
-**Example.** A snapshot contains “Meet on ” at sequence 41. The worker commits “Friday” as 42 while the browser is away. A duplicate 42 is ignored. If 43 arrives first, recover 42 before applying 43. If both are gone, replace the view with the latest snapshot. Every path yields “Meet on Friday” once and starts zero model calls.
+| Boundary | Saved state | What the viewer sees |
+| --- | --- | --- |
+| Send U1 | Promote U1 and start turn R | One user message and a working indicator |
+| U2 arrives during generation | Queue U2 against R | A queued follow-up and a provisional answer |
+| First answer finishes | Save A1, promote U2 after it, continue R | U1 → A1 → U2 and a new preview |
+| Stop wins during the second answer | Cancel R and save the available A2 prefix as stopped if possible | The partial answer if saved, otherwise stopped status without an empty bubble |
+| Send U3 | Append to the last saved head | Only saved text enters future model context |
+
+Saving a segment and ending a turn are separate decisions. Check for unread commands and pending steering before closing the turn. If a worker dies before saving, the replacement can repeat work with a fresh generation ID. It can produce different text. Never combine fragments from different generations. For explicit Retry use the saved segment's parent, or the latest promoted instruction in that turn when no answer was saved for it.
+
+### Best-effort reconnect
+
+1. Authorize every attach and reconnect. Load the transcript, turn and read-marker version from PostgreSQL. Only overlay a draft for the current running turn and branch when its parent matches the head and its message is still absent. The Redis read is independent of the SQL snapshot.
+2. Resume via `after=<streamCursor>` or SSE `Last-Event-ID` if the client holds the matching preview. Ignore duplicate frames. A tab switch, disconnect or reconnect never starts work or stops the workflow.
+3. On a trimmed stream, missing draft, generation change or inconsistent preview, replace the provisional view with the latest available snapshot. Fall back to saved history plus a working indicator. A draft may rewind or vanish. Do not replay deltas from SQL.
+4. Refresh saved state on completion and periodically while waiting so a lost terminal event cannot strand the UI. Recheck authorization on bounded heartbeats independently of chunk rate. Stop delivery on logout, revoked access, archive or deletion. Invalidate previews on visibility changes. Bound slow-reader queues and detach lagging readers.
+5. A client may see “Meet on ” before a disconnect, “Meet on Friday” after a successful resume, or just “Working” if Redis was cleared. In every case the saved answer replaces the preview on refresh.
+
+**API integration.** The existing [SSE guard](../../internal/auth/stream.go) checks the database on every write. Before enabling chat streaming, move revalidation to a bounded schedule independent of output, including when the model is silent. Check session and conversation access on attachment, honor known expiration deadlines, cancel on invalidation and fail closed on a failed check. Passive checks must leave idle expiry unchanged. Verify that splitting a response into more SSE writes produces no additional session queries.
 
 ### Schema-driven UI, later
 
@@ -255,9 +233,9 @@ Persist a complete validated surface before accepting patches. Unknown versions 
 ## Retention and cleanup
 
 - Keep live and archived transcripts, branch heads and durable outcomes until the user deletes the conversation. Archive sets `archived_at`, increments `execution_epoch` and suspends the workflow. It never sets `deleted_at`. Unarchive reopens eligibility after the [execution checks](03-agent-execution.md#archive-revoke-and-delete).
-- Retain terminal replay events for a proposed 24 hours. Keep active baselines and durable transcript snapshots. Trim by age and size, preserving the reset path. Reclaim delivered batch metadata after sealing and the retry window. The durable message becomes the sole transcript copy of sealed text after transient snapshots and replay rows expire. Keep durable command deduplication for the conversation lifetime.
+- Retain saved messages and command receipts with the conversation. Drafts and live streams expire in Redis. Remove a matching draft after a successful save when possible. A missing draft requires no database repair.
 - Delete sets `deleted_at`, increments the epoch, records a deletion command and creates a cleanup job atomically. Filter all reads, attachments and object downloads through `deleted_at IS NULL`. Allow only internal finalization to touch tombstones. The conversation disappears before cleanup starts.
-- Cleanup is retryable. Disable schedules and reject late occurrences, cancel and settle outstanding work, close the workflow, remove object versions and Redis keys, then purge dependent SQL rows in batches. Sweep again for late publications before completing the job. Treat missing records as already removed. A stale wake-up for an absent ID cannot recreate it.
+- Cleanup is retryable. Disable schedules and reject late occurrences, cancel and settle outstanding work, close the workflow, remove object versions and Redis keys, then purge dependent SQL rows in batches. Sweep for late Redis writes before completing the job. Treat missing records as already removed. A stale wake-up for an absent ID cannot recreate it.
 - No user-facing restore window follows Delete. PostgreSQL backups, closed Temporal histories and provider-side records have independent retention. Keep sensitive bodies out of those histories and document storage policies for operators. Deleting a chat never disconnects an account-level Marketplace connection.
 
 ## Acceptance tests
@@ -267,9 +245,11 @@ Persist a complete validated surface before accepting patches. Unknown versions 
 | Round-trip mixed-case IDs through Go, SQL, JSON and URLs. Submit a wrong prefix, malformed suffix or empty required ID | Preserve case byte for byte. Reject invalid inputs before dispatch |
 | Submit the same key concurrently, change its payload, then deliver signals out of order | One receipt for the identical input, a conflict for divergent input, no skipped command |
 | Two tabs steer while an answer finishes | Both inputs are visible once, ordered at the correct boundary. No second active turn |
-| Disconnect after a partial answer, restart the API and flush Redis | A fresh instance reconstructs the answer from Postgres without another generation |
-| Race Stop against a final commit and force a stale worker to publish | Exactly one outcome. No writes from the losing attempt. Partial text survives a successful Stop |
-| Force a failure after output, then retry | A new turn on a fork. The partial response remains on its own path |
+| Reconnect mid-answer with Redis available, then trim the stream or flush Redis | Resume the current preview when possible. After loss, show saved history and reconcile on completion. The reader never triggers generation |
+| Stream the same answer in 1 and 1,000 chunks | Same number of transcript writes. No SQL reads or writes from the text loop |
+| Kill a worker mid-answer | Rework is allowed. Replace provisional text and save at most one message per segment |
+| Race Stop against a final save, with and without a draft | Respect the winning turn outcome. Save available text only if allowed. Late previews cannot replace saved history |
+| Retry after a saved partial answer | The new turn forks and the saved answer remains on its original path |
 | Archive during a stream, restore after a missed occurrence, then delete with the worker down | Immediate gate, correct resume and skip rules, immediate hiding, eventual idempotent purge |
 | Supply another owner's branch ID, event cursor, object reference or inspector URL | No content, state disclosure, command or model call |
 | Switch branches while a scheduled task is waiting | Only the original branch advances. Inactive branch events cannot alter the visible answer |

@@ -2,7 +2,7 @@
 
 [Design index](../../README.md#design) · [Conversation model](02-conversations.md) · [Agent execution](03-agent-execution.md)
 
-**Proposed design.** Chatz is a private demo. An invited user signs in, starts a conversation, leaves while an answer streams, connects a service in the hosted AuthProxy Marketplace, and comes back to the same answer. The model receives no information about the connection.
+**Proposed design.** Chatz is a private demo. An invited user signs in, starts a conversation, leaves while an answer streams, connects a service in the hosted AuthProxy Marketplace, and returns to the conversation. The model receives no information about the connection.
 
 ## What ships first
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Access | CLI invitations, one configured OIDC issuer, private accounts, logout and revocation | Additional identity configurations if needed |
 | Conversations | New, list, resume, automatic titles, rename, archive, restore from archive and delete. Sidebar shows working, waiting and unread completion states | Edit and regenerate with branch navigation, file attachments |
-| Responses | Markdown and code, Stop, follow-up instructions at step boundaries, retained partial answers, reconnect across tabs and devices | Schema-driven forms and agent-composed layouts, durable approvals |
+| Responses | Markdown and code, Stop, follow-up instructions at step boundaries, saved answers and best-effort live resume across tabs and devices | Schema-driven forms and agent-composed layouts, durable approvals |
 | Execution | One Go assistant, one Temporal workflow per conversation, a real streaming model and a deterministic development substitute | Agent continuations, timers and recurring tasks in the originating conversation |
 | Plugins | A direct, signed launch into the hosted Marketplace. Users can establish and manage real connections | Replace the launch surface with a widget when available |
 | Operations | Local Compose, diagnostics, CI, published image and Helm chart | Deployment automation requires a separate decision |
@@ -20,7 +20,7 @@
 ### Build order and exit criteria
 
 1. **Access and storage.** Bootstrap a clean development environment, run migrations and demonstrate an invited OIDC login. Prove a second account cannot access the first account's chat.
-2. **End-to-end chat.** Run the API and worker separately with the scripted model. Confirm one accepted message produces one response after a tab switch, worker failure or Redis restart, with the [documented retry rules](03-agent-execution.md#recovery-and-retries).
+2. **End-to-end chat.** Run the API and worker separately with the scripted model. Reconnect to an active answer after a tab switch. Verify that a Redis restart or worker failure can interrupt the preview without losing saved messages. Exercise the [documented retry rules](03-agent-execution.md#recovery-and-retries).
 3. **Live demo.** Enable the fixed model, verify Stop, steering and history, then exercise the signed Marketplace launch. Compare the agent's available capabilities before and after connecting a service. They must be identical.
 4. **Distribution.** Validate the local and EKS profiles and publish artifacts. Installation into the shared cluster remains an operator action.
 
@@ -34,10 +34,10 @@ flowchart TB
     Providers["Third-party services"]
     subgraph Chatz["Chatz release"]
         API["Go API and static UI"]
-        Worker["Go worker and outbox relays"]
+        Worker["Go worker and command relay"]
         Temporal["Temporal service"]
         PG[("PostgreSQL")]
-        Redis[("Redis Streams")]
+        Redis[("Redis drafts and streams")]
     end
     Objects[("Private S3-compatible bucket")]
     Model["OpenAI Responses API"]
@@ -47,11 +47,11 @@ flowchart TB
     Browser -->|Signed redirect from API| Marketplace
     Marketplace -->|Connection setup| Providers
     API -->|Commands and reads| PG
-    Worker -->|State and event commits| PG
+    Worker -->|Turn status and saved messages| PG
     Worker -->|Wake workflow and poll tasks| Temporal
     Temporal -->|Separate databases| PG
-    Worker -->|Publish| Redis
-    API -->|Read by cursor| Redis
+    Worker -->|Update draft and stream text| Redis
+    API -->|Read draft and follow stream| Redis
     Worker --> Objects
     API --> Objects
     Worker -->|Fantasy| Model
@@ -62,21 +62,22 @@ One Go module builds one binary and one container. Each role receives only the c
 | Command | Responsibility |
 | --- | --- |
 | `chatz serve api` | Serve the Vite build embedded in Go, terminate browser sessions, authorize every operation, accept commands, stream events and sign Marketplace launches |
-| `chatz serve worker` | Run Temporal workflows and activities, deliver committed commands and events, and perform cleanup. Relay loops run outside workflow code and recover undelivered rows on restart |
+| `chatz serve worker` | Run Temporal workflows and activities, deliver accepted commands to Temporal and perform cleanup. The command relay recovers undelivered commands on restart. Model activities stream directly to Redis |
 | `chatz serve all` | Run both roles locally with coordinated startup and graceful shutdown |
 | `chatz migrate` | Apply embedded migrations explicitly using a separate schema owner |
 | `chatz users invite <email>`, `chatz users list`, `chatz users revoke <user-id>` | Administer access using an operator-only database role. Support invalidating an unused invite by its ID |
 
 The browser uses a single Chatz origin. React, TypeScript and Vite serve a client-rendered app. Use assistant-ui for chat components with a Chatz adapter that consumes [AG-UI events](https://docs.ag-ui.com/spec/1.0/events/activity). A custom attach endpoint follows [the durable thread pattern](https://www.assistant-ui.com/docs/runtimes/ag-ui/durable-threads). Keep browser delivery independent of workflow lifetime. A tab switch only detaches that viewer.
 
-PostgreSQL owns user-visible state, durable command delivery and stream recovery. Temporal decides which work runs next. Redis accelerates live delivery to every viewer. A Redis outage can increase latency without losing accepted output. Store large objects under private opaque keys in a separate S3-compatible bucket. Normal text chat requires no blob write.
+PostgreSQL holds the user-visible record, including queued inputs, accepted commands, turn status, saved messages and deletion jobs. Future approvals also belong there. Temporal schedules work within the conversation. The workflow or activity manages model retries and backoff. Redis holds a short-lived draft and a bounded stream for live viewers. A draft can expire, disappear or be replaced when a worker repeats work. Store large objects under private opaque keys in a separate S3-compatible bucket. Normal text chat requires no blob write.
 
 ### From Send to the first answer
 
 1. The API authenticates the session, checks ownership and commits a pending message and command together. It returns the stable IDs after commit. A retry with the same client request ID returns the same receipt.
-2. A worker relay uses `SignalWithStart` on `conversation/<conversation_id>`, for example `conversation/cnv_7Ks9mPqR2xvN3bXY`. The workflow processes commands in sequence through activities. It admits one running task across all branches. Different conversations may progress concurrently.
-3. The model activity loads the selected branch's committed context, calls Fantasy and coalesces streamed text into small durable batches. The worker publishes committed events into Redis. The API follows the cursor and relays updates to authorized viewers.
-4. The UI restores a snapshot and follows later events on reconnect. It never resubmits the prompt to recover a stream. See [write and replay contracts](02-conversations.md) and the [workflow loop](03-agent-execution.md).
+2. A worker relay uses `SignalWithStart` on `conversation/<conversation_id>`, for example `conversation/cnv_7Ks9mPqR2xvN3bXY`. The workflow processes commands in order through activities. One running or stopping turn occupies the conversation across all branches. Different conversations may progress concurrently.
+3. The activity loads the branch history and calls Fantasy. It accumulates the answer in memory, updates an expiring Redis draft and publishes text to a bounded Redis Stream. The API forwards updates to authorized viewers over SSE. This loop makes no PostgreSQL calls.
+4. At a user-visible boundary the worker rechecks access, the active turn and the branch head. It saves the finished assistant message in PostgreSQL. On Stop, save the available partial text if possible, otherwise record only the stopped outcome.
+5. On reconnect the API loads saved history and turn status, then adds a matching live draft if available. If the draft or cursor is missing, refresh the view. Reconnecting never resubmits the prompt. See [stream recovery](02-conversations.md#stream-and-recovery-protocol) and the [workflow loop](03-agent-execution.md#workflow-loop).
 
 ## Identity and access
 
@@ -112,7 +113,7 @@ sequenceDiagram
 - Subsequent logins use that identity pair. A changed email never moves chats or grants a second subject access. An unknown identity gets no session even if the provider accepted its login.
 - Store a digest of a random session token. Use a host-only `Secure`, `HttpOnly`, `SameSite=Lax` cookie at `/` with idle and absolute expiry. Replace it on login. Require an origin check and CSRF protection on mutating browser requests. State protects the OIDC callback. Do not put provider credentials in browser storage.
 - Public routes are limited to the sign-in/invitation shell and its assets, login initiation and callback. Health probes are internal. Guard chat pages, API reads, subscriptions, blobs, inspector and Plugins. Derive the owner from the session and return a generic missing-resource response for other users' IDs.
-- Logout invalidates this application session and ends its streams. Work continues in the account. Operator revocation disables the user and all sessions, blocks new dispatch and writes, and suspends outstanding work across conversations. Recheck access on stream heartbeats and before forwarding a new batch. A disabled account cannot use an old invite to regain access. Suspension and deletion are separate operations.
+- Logout invalidates this application session and ends its streams. Work continues in the account. Operator revocation disables the user and all sessions, blocks new dispatch and writes, and suspends outstanding work across conversations. Authorize each attachment and recheck access on periodic heartbeats independent of token delivery. Close streams on invalidation or a failed check. A disabled account cannot use an old invite to regain access. Suspension and deletion are separate operations.
 
 Invitations are the only application spending control in the demo. The operator manages provider-side budget settings. There are no per-user token quotas, billing subsystem or cost-based concurrency limits. Bounded retries, request-size limits and timeouts protect reliability.
 
@@ -180,9 +181,9 @@ telemetry:
     endpoint: {envVar: CHATZ_OTEL_ENDPOINT, default: ""}
 ```
 
-- **Inspector** is available to all invited users for their own conversations when enabled. Gate data server-side as well as hiding the UI when disabled. Show activity timing, public status summaries, usage, estimated costs, attempt IDs, retries and later sanitized action summaries and deadlines. No private reasoning, secrets, raw provider requests or direct access to Temporal UI. Offer a compact activity timeline independently.
-- **Telemetry** uses one endpoint-gated OpenTelemetry setup per process. An unset endpoint disables exports. Connect request, outbox, workflow and activity spans using propagated trace context or links. Use replay-aware logging in workflows. Filter sensitive HTTP, SQL and Redis attributes before export. Keep user, chat and run IDs out of metric labels.
-- **Operational signals** include time to first visible text, completion latency, token use, failures, retries, active tasks, oldest undelivered command, event lag, stream resets and purge backlog. Cost estimates require a labeled pricing configuration. Show unavailable when pricing or usage is missing.
+- **Inspector** is available to all invited users for their own conversations when enabled. Gate data server-side as well as hiding the UI when disabled. Show optional usage, cost or retry summaries when available. Keep per-call diagnostics out of the chat database. Exclude private reasoning, secrets, raw provider requests and direct access to Temporal UI. Offer a compact timeline of turn status, timing and saved messages independently of the inspector flag.
+- **Telemetry** uses one endpoint-gated OpenTelemetry setup per process. An unset endpoint disables exports. Connect request, command delivery, workflow and activity spans using propagated trace context or links. Use replay-aware logging in workflows. Filter sensitive HTTP, SQL and Redis attributes before export. Keep user, chat and run IDs out of metric labels.
+- **Operational signals** include time to first visible text, completion latency, token use, failures, retries, active turns, oldest undelivered command, Redis write errors, stream resets and purge backlog. Cost estimates require a labeled pricing configuration. Show unavailable when pricing or usage is missing.
 
 ## Local development
 
@@ -210,7 +211,7 @@ Chatz targets the **existing EKS cluster** in a separate Kubernetes namespace. T
 
 A cost-conscious single PostgreSQL instance shares a failure domain with Temporal. A database outage pauses the whole app. Separate database credentials prevent cross-service access but do not provide high availability. Include PVC retention on upgrade, tested backups, resource requests and network policies. Keep all credential values outside chart defaults and published artifacts.
 
-Use distinct roles for runtime DML and migrations. The API has no model key and requires no Temporal service access. The worker can reach Temporal and the model endpoint but has no authority to mint Marketplace sessions. Each role checks database compatibility at startup. Redis unavailability is a degraded state with PostgreSQL fallback. Operator-only probes and dashboards should distinguish that condition from a failed database connection.
+Use distinct roles for runtime DML and migrations. The API has no model key and requires no Temporal service access. The worker can reach Temporal and the model endpoint but has no authority to mint Marketplace sessions. Each role checks database compatibility at startup. During a Redis outage, the activity can finish from its in-memory buffer. The UI can refresh turn status and saved messages with backoff. Live text may be unavailable until completion. Operator-only probes and dashboards should distinguish this degraded mode from a failed database connection.
 
 An operator provisions infrastructure and Secrets, brings up dependencies, applies migrations as explicit Jobs and checks their completion before rolling out the two roles. Use backward-compatible schema expansion followed by a later cleanup release. Fail readiness on an incompatible or dirty schema. Never force a migration version automatically.
 
@@ -221,4 +222,5 @@ An operator provisions infrastructure and Secrets, brings up dependencies, appli
 - A clean local setup exercises actual OIDC discovery and consent, a single-use invitation and a fresh Marketplace launch. Two different users on the same browser see only their own chats and connections.
 - A denied login, reused invitation, tampered return URL or cross-owner stream request starts no model work. Test logout with a stale Marketplace tab and an unavailable logout bridge. Revocation must terminate Chatz access even with an open SSE connection.
 - A user can reconnect after an API restart, stop an answer, archive and restore, and delete a conversation while the worker is offline. A connected plugin never enters the model request.
+- Stream the same answer with different chunk sizes. Verify that changing the number of chunks adds no Chatz SQL calls. Flush Redis mid-answer and verify that a healthy worker can still save the result. After a worker restart, a new preview replaces the old one and saved messages remain intact.
 - The artifact-only release passes with no access to the demo cluster. A prepared operator can render the EKS profile using independent Secrets and the external Marketplace URL.

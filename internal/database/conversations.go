@@ -58,7 +58,9 @@ type Conversation struct {
 	LastActivityAt time.Time
 	ArchivedAt     *time.Time
 	Revision       int64
+	CommandSeq     int64
 	EventSeq       int64
+	ExecutionEpoch int64
 	LastBranchID   id.ID
 }
 
@@ -68,15 +70,25 @@ type ConversationCursor struct {
 }
 
 // Serialize with revocation, but allow the same owner to write other chats.
-// Always lock the owner before the conversation and then the affected branch.
-func lockOwner(ctx context.Context, tx DB, owner id.ID) error {
+// Callers must check enabled before admitting work or writing content.
+func lockOwnerAccess(ctx context.Context, tx DB, owner id.ID) (enabled bool, epoch int64, err error) {
 	if owner.ValidatePrefix(id.PrefixUser) != nil {
-		return ErrInvalidConversation
+		return false, 0, ErrInvalidConversation
 	}
-	var enabled bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT true FROM users WHERE id = $1 AND disabled_at IS NULL FOR SHARE`, owner).Scan(&enabled)
-	return accessError(err)
+	err = tx.QueryRowContext(ctx, `
+		SELECT disabled_at IS NULL, access_epoch FROM users WHERE id = $1 FOR SHARE`, owner).Scan(&enabled, &epoch)
+	return enabled, epoch, accessError(err)
+}
+
+func lockOwner(ctx context.Context, tx DB, owner id.ID) error {
+	enabled, _, err := lockOwnerAccess(ctx, tx, owner)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return ErrAccessDenied
+	}
+	return nil
 }
 
 func conversationError(err error) error {
@@ -150,14 +162,15 @@ func (c *Conversations) Create(ctx context.Context, owner id.ID, key, title stri
 
 const liveConversations = `
 	SELECT c.id, c.title, c.title_source, c.last_activity_at, c.archived_at,
-	       c.revision, c.event_seq, v.last_branch_id
+	       c.revision, c.command_seq, c.event_seq, c.execution_epoch, v.last_branch_id
 	FROM conversations c
 	JOIN users u ON u.id = c.owner_id
 	JOIN conversation_views v ON v.user_id = c.owner_id AND v.conversation_id = c.id
 	WHERE c.owner_id = $1 AND u.disabled_at IS NULL AND c.deleted_at IS NULL`
 
 func (c *Conversation) fields() []any {
-	return []any{&c.ID, &c.Title, &c.TitleSource, &c.LastActivityAt, &c.ArchivedAt, &c.Revision, &c.EventSeq, &c.LastBranchID}
+	return []any{&c.ID, &c.Title, &c.TitleSource, &c.LastActivityAt, &c.ArchivedAt, &c.Revision,
+		&c.CommandSeq, &c.EventSeq, &c.ExecutionEpoch, &c.LastBranchID}
 }
 
 // List uses a strict tuple bound, including when multiple writes share a
@@ -200,6 +213,14 @@ func (c *Conversations) List(ctx context.Context, owner id.ID, archived bool, af
 	return page, nil, rows.Err()
 }
 
+// Lock only after the enabled owner in this transaction.
+func lockConversation(ctx context.Context, tx DB, owner, conversation id.ID) (Conversation, error) {
+	var current Conversation
+	err := tx.QueryRowContext(ctx, liveConversations+" AND c.id = $2 FOR UPDATE OF c", owner, conversation).
+		Scan(current.fields()...)
+	return current, conversationError(err)
+}
+
 // withConversation locks a live conversation after the enabled owner.
 // Archived histories remain readable and can still record view preferences.
 func (c *Conversations) withConversation(ctx context.Context, owner, conversation id.ID, fn func(DB, Conversation) error) error {
@@ -210,11 +231,9 @@ func (c *Conversations) withConversation(ctx context.Context, owner, conversatio
 		if err := lockOwner(ctx, tx, owner); err != nil {
 			return err
 		}
-		var current Conversation
-		err := tx.QueryRowContext(ctx, liveConversations+" AND c.id = $2 FOR UPDATE OF c", owner, conversation).
-			Scan(current.fields()...)
+		current, err := lockConversation(ctx, tx, owner, conversation)
 		if err != nil {
-			return conversationError(err)
+			return err
 		}
 		return fn(tx, current)
 	})
