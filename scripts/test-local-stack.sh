@@ -65,11 +65,13 @@ migrate_sql <<'SQL'
 CREATE TABLE smoke (id integer);
 CREATE TABLE chatz_migrations.unrelated (id integer);
 CREATE TABLE chatz_migrations.schema_migrations (version bigint PRIMARY KEY, dirty boolean NOT NULL);
-INSERT INTO chatz_migrations.schema_migrations VALUES (3, false);
 SQL
-migrate_sql < "$migrations/000001_resource_id.up.sql"
-migrate_sql < "$migrations/000002_accounts.up.sql"
-migrate_sql < "$migrations/000003_conversations.up.sql"
+for migration in "$migrations"/*.up.sql; do
+    migrate_sql < "$migration"
+    filename=${migration##*/}
+    version=$((10#${filename%%_*}))
+done
+migrate_sql <<< "INSERT INTO chatz_migrations.schema_migrations VALUES ($version, false)"
 runtime_sql <<< 'INSERT INTO smoke VALUES (42)'
 expect_denied runtime_sql 'CREATE TABLE forbidden (id integer)'
 if runtime_sql temporal <<< 'SELECT 1' 2>/dev/null; then exit 1; fi
@@ -80,7 +82,7 @@ invite="INSERT INTO invitations (id, email, token_digest, created_at, expires_at
         VALUES ('inv_A1b2C3d4E5f6G7h8', 'smoke@example.test', sha256('fixture'::bytea), now(), now() + interval '1 hour')"
 expect_denied runtime_sql "$invite"
 operator_sql <<< "$invite"
-operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx 3
+operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx "$version"
 runtime_sql <<< 'SELECT count(*) FROM invitations WHERE revoked_at IS NULL' | grep -qx 1
 expect_denied runtime_sql 'UPDATE invitations SET revoked_at = now()'
 expect_denied runtime_sql 'UPDATE users SET disabled_at = NULL'
@@ -97,10 +99,16 @@ INSERT INTO conversations (id, owner_id, creation_key, creation_hash, last_activ
     VALUES ('cnv_A1b2C3d4E5f6G7h8', 'usr_A1b2C3d4E5f6G7h8', 'smoke', sha256('create'::bytea), now(), now(), now());
 INSERT INTO branches (id, conversation_id, created_at, updated_at)
     VALUES ('brn_A1b2C3d4E5f6G7h8', 'cnv_A1b2C3d4E5f6G7h8', now(), now());
+INSERT INTO conversation_commands (conversation_id, command_seq, command_id, idempotency_key,
+    request_hash, kind, receipt, next_delivery_at, created_at, updated_at)
+    VALUES ('cnv_A1b2C3d4E5f6G7h8', 1, 'cmd_A1b2C3d4E5f6G7h8', 'smoke',
+        sha256('hello'::bytea), 'send', '{}', now(), now(), now());
+INSERT INTO conversation_events (conversation_id, event_seq, event_id, branch_id, kind, payload, created_at)
+    VALUES ('cnv_A1b2C3d4E5f6G7h8', 1, 'evt_A1b2C3d4E5f6G7h8', 'brn_A1b2C3d4E5f6G7h8', 'queued', '{}', now());
 INSERT INTO messages (id, conversation_id, origin_branch_id, role, content, disposition, created_at)
     VALUES ('msg_A1b2C3d4E5f6G7h8', 'cnv_A1b2C3d4E5f6G7h8', 'brn_A1b2C3d4E5f6G7h8', 'user', 'hello', 'complete', now());
-UPDATE branches SET head_message_id = 'msg_A1b2C3d4E5f6G7h8', revision = revision + 1, last_event_seq = 1;
-UPDATE conversations SET title = 'hello', title_source = 'prompt', revision = revision + 1, event_seq = 1;
+UPDATE branches SET head_message_id = 'msg_A1b2C3d4E5f6G7h8', revision = revision + 1;
+UPDATE conversations SET title = 'hello', title_source = 'prompt', revision = revision + 1, active_turn_id = NULL;
 INSERT INTO conversation_views (user_id, conversation_id, last_branch_id, created_at, updated_at)
     VALUES ('usr_A1b2C3d4E5f6G7h8', 'cnv_A1b2C3d4E5f6G7h8', 'brn_A1b2C3d4E5f6G7h8', now(), now());
 INSERT INTO branch_views (user_id, conversation_id, branch_id, created_at, updated_at)
@@ -112,8 +120,16 @@ expect_denied runtime_sql 'UPDATE messages SET content = content'
 expect_denied runtime_sql 'DELETE FROM messages'
 expect_denied runtime_sql 'UPDATE conversations SET owner_id = owner_id'
 expect_denied runtime_sql 'UPDATE branches SET forked_from_id = forked_from_id'
+expect_denied runtime_sql 'UPDATE conversations SET command_seq = command_seq + 1'
+expect_denied runtime_sql 'UPDATE conversations SET event_seq = event_seq + 1'
+expect_denied runtime_sql 'UPDATE branches SET last_event_seq = last_event_seq + 1'
+expect_denied runtime_sql 'UPDATE attempts SET execution_epoch = execution_epoch'
+expect_denied runtime_sql 'UPDATE conversation_commands SET request_hash = request_hash'
+expect_denied runtime_sql 'UPDATE conversation_events SET payload = payload'
 expect_denied operator_sql 'SELECT title FROM conversations'
 expect_denied operator_sql 'SELECT content FROM messages'
+expect_denied operator_sql 'SELECT text_so_far FROM responses'
+expect_denied operator_sql 'SELECT payload FROM conversation_events'
 
 # Simulate a pre-operator volume so the next bootstrap must grant version reads.
 migrate_sql <<< 'REVOKE SELECT ON chatz_migrations.schema_migrations FROM chatz_operator'
@@ -149,7 +165,7 @@ mv .local/backup-operator.env .local/stack/operator.env
 ./scripts/bootstrap.sh
 diff -qr original .local/stack
 
-operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx 3
+operator_sql <<< 'SELECT version FROM chatz_migrations.schema_migrations' | grep -qx "$version"
 expect_denied operator_sql 'SELECT * FROM smoke'
 expect_denied operator_sql 'SELECT * FROM chatz_migrations.unrelated'
 expect_denied operator_sql 'CREATE TABLE forbidden (id integer)'
@@ -161,6 +177,9 @@ RETURNING id;
 SQL
 runtime_sql <<< 'SELECT count(*) FROM invitations WHERE revoked_at IS NOT NULL' | grep -qx 1
 runtime_sql <<< 'SELECT content FROM messages JOIN branches ON messages.id = branches.head_message_id' | grep -qx hello
+runtime_sql <<'SQL' | grep -Fxq '1|1|1'
+SELECT command_seq, event_seq, last_event_seq FROM conversations c JOIN branches b ON c.id = b.conversation_id;
+SQL
 runtime_sql <<< 'SELECT id FROM smoke' | grep -qx 42
 docker compose exec -T redis redis-cli GET smoke | grep -qx 42
 [[ $(s3) == private ]]

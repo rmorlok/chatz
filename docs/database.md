@@ -96,10 +96,37 @@ a `BranchConflict` containing the current head and revision. Reload before
 deciding whether to retry. The runtime can insert messages but cannot update
 or delete them. Insert parents before children, including in bulk writes.
 
-The history repository leaves command and event counters at zero. The future
-event writer must advance `conversations.event_seq` and the affected
-`branches.last_event_seq` in the event transaction. `MarkSeen` advances only
-the requested branch and clamps the acknowledgement to those committed bounds.
+`Append` is for idle history with no execution references. Migration 4
+preserves immutable version 3 messages that already carry a response ID
+without a turn. New response-backed messages must use the reserved message
+ID, the response's turn and that turn's branch.
+
+### Execution and delivery
+
+Use `withExecution` for a single SQL transition. Pass the expected owner
+access epoch, conversation execution epoch and branch head. An empty branch
+requires an explicit `id.Nil` head. A nil claim requires an idle conversation.
+For an existing writer, supply the task, turn, step and attempt IDs issued at
+claim time. The repository locks the owner for share, then the conversation,
+branch and active execution rows for update. A failed ownership check prevents
+the callback from running. End the obsolete stream and discard uncommitted
+output. Keep all provider, Temporal, Redis and object storage calls outside
+these transactions.
+
+Use the locked conversation's `CommandSeq + 1` or `EventSeq + 1` on the
+next insert. For multiple events, number them consecutively in insertion
+order. PostgreSQL triggers reject gaps and advance the conversation counters
+and the affected branch's `last_event_seq` only on successful inserts.
+Skipped conflicts and rolled-back transactions consume no numbers. The
+runtime role cannot set these counters directly. `MarkSeen` clamps the
+acknowledgement to the branch and conversation bounds.
+
+After archive, revocation or deletion, `stopClosedTurn` can mark the matching
+active turn as stopping. The turn retains its slot until cancellation settles.
+Call `enqueueCleanup` inside the soft-delete transaction. It requires a
+deleted conversation and records the private `conversations/<cnv_id>/`
+prefix. The job survives removal of the conversation. Retrying the enqueue
+preserves the current cleanup phase.
 
 ### Testing
 
