@@ -17,6 +17,7 @@ import (
 	"github.com/rmorlok/chatz/internal/auth"
 	"github.com/rmorlok/chatz/internal/config"
 	"github.com/rmorlok/chatz/internal/database"
+	"github.com/rmorlok/chatz/internal/relay"
 )
 
 type endpoint struct {
@@ -66,6 +67,7 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 			newEndpoint("api", cfg.API.Address, r),
 			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
 	}
+	var runWorker func(context.Context)
 	if cfg.Worker != nil {
 		clients, err := openClients(ctx, config.Worker, cfg, logger)
 		if err != nil {
@@ -73,14 +75,17 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		}
 		defer clients.close()
 		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready, clients)))
+		if conversations != nil && clients.temporal != nil {
+			runWorker = relay.New(conversations, clients.temporal, logger).Run
+		}
 	}
-	return serve(ctx, logger, endpoints, &ready, net.Listen)
+	return serve(ctx, logger, endpoints, &ready, net.Listen, runWorker)
 }
 
 // Bind everything before admitting requests. A bind or serving failure in
 // either role tears down the entire process, just like SIGTERM.
 func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready *atomic.Bool,
-	listen func(string, string) (net.Listener, error)) error {
+	listen func(string, string) (net.Listener, error), runWorker func(context.Context)) error {
 	listeners := make([]net.Listener, len(endpoints))
 	for i, ep := range endpoints {
 		ln, err := listen("tcp", ep.server.Addr)
@@ -93,6 +98,11 @@ func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready
 		listeners[i] = ln
 	}
 
+	var wg sync.WaitGroup
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	if runWorker != nil {
+		wg.Go(func() { runWorker(workerCtx) })
+	}
 	exits := make(chan error, len(endpoints))
 	for i, ep := range endpoints {
 		go func() {
@@ -113,9 +123,9 @@ func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready
 	case failure = <-exits:
 	}
 	ready.Store(false)
+	stopWorker()
 	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var wg sync.WaitGroup
 	for _, ep := range endpoints {
 		wg.Go(func() {
 			if ep.server.Shutdown(drain) != nil {

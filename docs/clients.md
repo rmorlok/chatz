@@ -56,6 +56,27 @@ background checks and releases the clients.
   objects. Operations use an opaque token under a fixed conversation prefix.
   Delete removes one current object. Version cleanup belongs to the purge job.
 
+## Command delivery
+
+With both PostgreSQL and Temporal configured, `serve worker` and `serve all`
+run the command relay after the listeners bind. Each relay polls every 250 ms
+when idle and drains ready conversations immediately. Shutdown cancels the
+relay before closing either client.
+
+The relay uses Signal-With-Start for `Conversation.v1` on task queue
+`chatz-conversations`. All branches share the workflow ID
+`conversation/<conversation_id>`. The start input contains only
+`conversationId`. The `commands_available` signal contains only `through`,
+the latest committed command sequence observed by the relay. Multiple workers
+signal the same open workflow. A failed run can restart. A successfully
+completed workflow stays closed.
+
+If Temporal becomes unavailable after startup, the API continues to queue
+input. The relay logs a delivery failure and retries from the
+[PostgreSQL inbox](database.md#execution-and-delivery). The current worker
+can start and signal the workflow. Until the coordinator is implemented,
+expect pending workflow tasks in Temporal and queued messages in PostgreSQL.
+
 ## Integration test
 
 With the same stack running, verify authenticated Redis reconnect, worker
@@ -70,4 +91,16 @@ namespace checks, an anonymous access denial and a scoped object round trip.
 ```
 
 The test closes only its own Redis connection and deletes its own test object.
-The standard `./scripts/check-go.sh` uses local test doubles by default.
+
+To test Signal-With-Start, use a test Temporal server with a `chatz` namespace
+and no poller on `chatz-conversations`. The local Compose server works for
+this check. The test uses two clients, verifies the run ID and history, and
+terminates its own generated workflow.
+
+```sh
+CHATZ_TEST_TEMPORAL_ADDRESS=127.0.0.1:17233 go test -count=1 ./internal/relay -run '^TestTemporalSignalWithStart$'
+```
+
+The [PostgreSQL test setup](database.md#testing) also exercises two relays
+with a Temporal test double to simulate outages, reordered signals, lost
+replies and a worker crash.
