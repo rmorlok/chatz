@@ -28,7 +28,9 @@ func TestBindFailureClosesOtherListeners(t *testing.T) {
 		newEndpoint("api", "127.0.0.1:0", http.NotFoundHandler()),
 		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 	}
-	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listen)
+	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listen, func(context.Context) {
+		t.Error("worker started before listeners were bound")
+	})
 	require.ErrorContains(t, err, "worker-health")
 	require.NotContains(t, err.Error(), "sensitive")
 	require.False(t, ready.Load())
@@ -64,7 +66,12 @@ func TestCoordinatedDrain(t *testing.T) {
 		return ln, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, NewLogger(io.Discard), endpoints, &ready, listen) }()
+	workerStopped := make(chan struct{})
+	runWorker := func(ctx context.Context) {
+		<-ctx.Done()
+		close(workerStopped)
+	}
+	go func() { done <- serve(ctx, NewLogger(io.Discard), endpoints, &ready, listen, runWorker) }()
 	require.Eventually(t, ready.Load, 3*time.Second, time.Millisecond)
 	client := &http.Client{Timeout: 5 * time.Second}
 	defer client.CloseIdleConnections()
@@ -103,6 +110,11 @@ func TestCoordinatedDrain(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("shutdown stalled")
+	}
+	select {
+	case <-workerStopped:
+	default:
+		t.Fatal("worker still running after shutdown")
 	}
 	for _, ln := range listeners {
 		conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)

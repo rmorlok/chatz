@@ -114,6 +114,19 @@ command receipt. The command row also serves as the wake-up record. Both
 branch's `last_event_seq` on success. The branch head and history revision
 stay unchanged until admission. Replaying a receipt leaves all counters alone.
 
+`LeaseCommands` claims just the row at the conversation's committed
+`command_seq` when it is due and ahead of `applied_through`. One wake-up
+covers the preceding commands. A newer commit can trigger another wake-up
+while the first is in flight. Chats with no send command need no coordinator.
+A prior send keeps a soft-deleted chat eligible for terminal reconciliation.
+
+Leases expire after 15 seconds. `FinishDelivery` checks the sequence and
+lease expiry before rescheduling that row. On failure, the previous delay
+(`next_delivery_at - updated_at`) doubles from one second up to 30 seconds.
+After a successful signal, the relay waits one minute before waking the
+coordinator again if commands remain unapplied. Only reconciliation advances
+`applied_through` and sets `applied_at` alongside the command effects.
+
 Delivery and admission are separate. Even after the workflow has applied the
 send command, `CancelInput` can withdraw its queued input. Admission must take
 the same conversation lock and consume the queued row in the transaction

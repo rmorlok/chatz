@@ -16,8 +16,9 @@ It exercises the local OIDC provider, API and Vite with two accounts and a
 disposable database. No external identity, model key or host DNS edits are required.
 
 Use the [conversation API](docs/conversation-api.md) to manage private chats,
-queue messages and withdraw pending input. The worker does not process the
-queue yet. Chat, archive and plugin panels are still placeholders.
+queue messages and withdraw pending input. The [worker relay](docs/clients.md#command-delivery)
+signals Temporal when commands are available. The coordinator that processes
+them is still pending. Chat, archive and plugin panels are still placeholders.
 
 ## Run the Go services
 
