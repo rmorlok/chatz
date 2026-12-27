@@ -4,7 +4,7 @@
 same-origin endpoints. The session determines the owner. For each POST or
 PATCH, send the `X-CSRF-Token` from `GET /auth/login`. The browser supplies
 the session cookie and `Origin`. Use `Content-Type: application/json` for
-nonempty bodies. The request body limit is 4 KiB.
+nonempty bodies. The request body limit is 4 KiB except for message submission.
 
 ## Create a chat
 
@@ -40,6 +40,61 @@ The creation key is a client correlation value of 1–256 bytes. Repeating the
 key and original trimmed title returns the original IDs, even after renaming
 the chat or selecting a different branch. A different title conflicts.
 Each account has its own key space.
+
+## Send a message
+
+Send a fresh `Idempotency-Key` with `POST /api/conversations/{id}/messages`.
+Use the selected branch ID and its latest `headMessageId`. On an empty branch,
+include `expectedHeadId` with a JSON null value.
+
+```json
+{
+  "branchId": "brn_Q5mW3pR2xvN3bXY1",
+  "expectedHeadId": null,
+  "clientMessageId": "draft-1",
+  "text": "Where can I take the train from Madrid?"
+}
+```
+
+Use a unique `clientMessageId` per message in the conversation to match a
+local draft to its saved message. The key and client ID each accept 1–256
+bytes. Text must contain non-whitespace characters and fit in 64 KiB of
+decoded UTF-8. The JSON body can be up to 512 KiB to accommodate escaping.
+The only optional field is `turnId`. Include it for a follow-up to a running
+turn on this branch. The server rejects extra fields, including history,
+tools and model settings.
+
+The server returns `202` after saving the queued text and receipt in PostgreSQL,
+even if Temporal and the worker are offline.
+
+```json
+{
+  "messageId": "msg_Yu7V1Q3yRg56Wm8T",
+  "commandId": "cmd_Va8nZ2we4qJ7Ky9P",
+  "commandSeq": "1"
+}
+```
+
+The message ID is reserved until the worker adds the message to the transcript.
+The first prompt can name an untitled chat. Manual titles take precedence.
+The API currently supports queueing and withdrawal. Worker execution and
+display of queued inputs in snapshots are planned separately.
+
+If the head changed, reload the branch on `409`. A follow-up can still be
+accepted when the observed turn's answer directly follows the expected head.
+If the turn has finished, the follow-up queues separately.
+
+## Withdraw queued input
+
+Send `POST /api/conversations/{id}/commands/{commandId}/cancel` using the
+send receipt's command ID, a new `Idempotency-Key` and an empty body or `{}`.
+Success returns `204`. If the worker has already added the message to a turn,
+the response is `409` with `{"error":"input_admitted","turnId":"trn_Va8nZ2we4qJ7Ky9P"}`.
+The turn continues.
+
+For both operations, retry a lost response with the original key and input.
+The server replays the result, even for a send that was later withdrawn.
+Reusing a key for a different request in the same conversation returns `409`.
 
 ## List and resume
 
@@ -78,7 +133,7 @@ Redis cursor. Never pass a live cursor to `/seen`.
 
 ## Errors
 
-Errors contain a single `error` code. Expect `401` for a missing or expired
+Errors contain an `error` code. Expect `401` for a missing or expired
 session, `403` for an invalid origin or CSRF proof, `404` for an inaccessible
-conversation or branch, `409` for a stale revision or changed creation input,
+resource, `409` for stale or conflicting state (including writes to an archived queue),
 `422` for malformed input and `503` for an unavailable dependency.

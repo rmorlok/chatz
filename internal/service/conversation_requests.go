@@ -17,14 +17,32 @@ import (
 	"github.com/rmorlok/chatz/internal/id"
 )
 
-// Creation, rename and seen requests are small flat objects of strings.
-// Reject repeated fields as well as unknown ones so a request has a single
-// interpretation, including when checking a creation key on another replica.
 func conversationBody(c *gin.Context, fields ...string) (map[string]string, bool) {
+	return conversationFields(c, 4<<10, "", fields...)
+}
+
+func messageBody(c *gin.Context) (database.SendMessageInput, bool) {
+	// Leave room for JSON escaping while bounding the decoded UTF-8 text separately.
+	fields, ok := conversationFields(c, 512<<10, "expectedHeadId",
+		"branchId", "expectedHeadId", "clientMessageId", "text", "turnId")
+	head, hasHead := fields["expectedHeadId"]
+	if !ok || !hasHead || fields["branchId"] == "" || fields["clientMessageId"] == "" ||
+		fields["text"] == "" || len(fields["text"]) > database.MaxMessageBytes {
+		return database.SendMessageInput{}, false
+	}
+	return database.SendMessageInput{
+		BranchID: id.ID(fields["branchId"]), ExpectedHeadID: id.ID(head), TurnID: id.ID(fields["turnId"]),
+		ClientMessageID: fields["clientMessageId"], Text: fields["text"],
+	}, true
+}
+
+// Reject duplicate, unknown and empty fields. A nullable field maps JSON null
+// to an empty string so callers can distinguish an empty head from omission.
+func conversationFields(c *gin.Context, limit int64, nullable string, fields ...string) (map[string]string, bool) {
 	if c.Request.URL.RawQuery != "" {
 		return nil, false
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if err != nil {
 		return nil, false
 	}
@@ -35,13 +53,22 @@ func conversationBody(c *gin.Context, fields ...string) (map[string]string, bool
 	if err != nil || mediaType != "application/json" || len(c.Request.Header.Values("Content-Type")) != 1 {
 		return nil, false
 	}
-	var values map[string]string
-	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+	var object map[string]*string
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 		return nil, false
 	}
-	for name, value := range values {
-		if value == "" || !slices.Contains(fields, name) {
+	values := make(map[string]string, len(object))
+	for name, value := range object {
+		if !slices.Contains(fields, name) {
 			return nil, false
+		}
+		switch {
+		case value == nil && name == nullable:
+			values[name] = ""
+		case value == nil || *value == "":
+			return nil, false
+		default:
+			values[name] = *value
 		}
 	}
 	return values, true

@@ -15,8 +15,9 @@ To verify a clean setup automatically, run the
 It exercises the local OIDC provider, API and Vite with two accounts and a
 disposable database. No external identity, model key or host DNS edits are required.
 
-Use the [conversation API](docs/conversation-api.md) to create, list, resume
-and rename private chats. Chat, archive and plugin panels are still placeholders.
+Use the [conversation API](docs/conversation-api.md) to manage private chats,
+queue messages and withdraw pending input. The worker does not process the
+queue yet. Chat, archive and plugin panels are still placeholders.
 
 ## Run the Go services
 

@@ -129,10 +129,8 @@ func appendMessage(ctx context.Context, tx DB, current Conversation, b Branch, i
 	if err != nil {
 		return Branch{}, err
 	}
-	if current.TitleSource == "initial" && input.Role == "user" {
-		if title := promptTitle(input.Content); title != "" {
-			current.Title, current.TitleSource = title, "prompt"
-		}
+	if input.Role == "user" {
+		current.applyPromptTitle(input.Content)
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE conversations SET title = $2, title_source = $3, revision = revision + 1,
