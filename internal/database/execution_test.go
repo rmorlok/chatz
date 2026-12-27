@@ -22,8 +22,8 @@ func seedTurn(t *testing.T, db DB, b Branch) id.ID {
 	return turn
 }
 
-func scopeFor(owner id.ID, b Branch, turn id.ID) turnScope {
-	return turnScope{OwnerID: owner, ConversationID: b.ConversationID, BranchID: b.ID, ExpectedHeadID: b.HeadMessageID, TurnID: turn}
+func scopeFor(owner id.ID, b Branch, turn id.ID) TurnScope {
+	return TurnScope{OwnerID: owner, ConversationID: b.ConversationID, BranchID: b.ID, ExpectedHeadID: b.HeadMessageID, TurnID: turn}
 }
 
 func TestTurnWrites(t *testing.T) {
@@ -47,7 +47,7 @@ func TestTurnWrites(t *testing.T) {
 	fork, err := c.Fork(ctx, owner, b, b.HeadMessageID)
 	require.NoError(t, err)
 	s := scopeFor(owner, b, prompt.TurnID)
-	probe := func(target turnScope, want error) {
+	probe := func(target TurnScope, want error) {
 		t.Helper()
 		err := c.withTurn(ctx, target, func(DB, Conversation, Branch) error {
 			return errors.New("unexpected write")

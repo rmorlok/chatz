@@ -121,10 +121,16 @@ func appendMessage(ctx context.Context, tx DB, current Conversation, b Branch, i
 		}
 		return Branch{}, err
 	}
+	// Advance the saved version once per turn message. Only MarkSeen
+	// changes the viewer's read position.
+	if !input.TurnID.IsNil() {
+		current.EventSeq++
+		b.LastEventSeq = current.EventSeq
+	}
 	err := tx.QueryRowContext(ctx, `
-		UPDATE branches SET head_message_id = $3, revision = revision + 1, updated_at = $4
+		UPDATE branches SET head_message_id = $3, revision = revision + 1, updated_at = $4, last_event_seq = $7
 		WHERE conversation_id = $1 AND id = $2 AND head_message_id IS NOT DISTINCT FROM $5 AND revision = $6
-		RETURNING head_message_id, revision`, current.ID, b.ID, m.ID, now, b.HeadMessageID, b.Revision).
+		RETURNING head_message_id, revision`, current.ID, b.ID, m.ID, now, b.HeadMessageID, b.Revision, b.LastEventSeq).
 		Scan(&b.HeadMessageID, &b.Revision)
 	if err != nil {
 		return Branch{}, err
@@ -134,7 +140,7 @@ func appendMessage(ctx context.Context, tx DB, current Conversation, b Branch, i
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE conversations SET title = $2, title_source = $3, revision = revision + 1,
-			last_activity_at = GREATEST(last_activity_at, $4), updated_at = $4
-		WHERE id = $1`, current.ID, current.Title, current.TitleSource, now)
+			last_activity_at = GREATEST(last_activity_at, $4), updated_at = $4, event_seq = $5
+		WHERE id = $1`, current.ID, current.Title, current.TitleSource, now, current.EventSeq)
 	return b, err
 }
