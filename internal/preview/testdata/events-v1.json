@@ -160,6 +160,21 @@
         "v": 1,
         "branchId": "brn_Q5mW3pR8tH2zN6kL",
         "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {
+          "type": "TEXT_RESET",
+          "role": "assistant",
+          "messageId": "msg_Zp72M4skWq8v3TNf",
+          "text": "Meet on Friday"
+        }
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
         "event": {"type":"TURN_STATUS","status":"stopping"}
       }
     },

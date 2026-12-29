@@ -19,7 +19,7 @@ type Generation struct {
 	sink    preview.Publisher
 	text    strings.Builder
 	saved   bool
-	retryAt time.Time
+	resetAt time.Time // Nonzero until a full replacement is acknowledged.
 }
 
 // Start opens a fresh text span. Call Conversations.AssistantSaved before
@@ -35,10 +35,10 @@ func Start(ctx context.Context, sink preview.Publisher, s database.AssistantSegm
 }
 
 func (g *Generation) publish(ctx context.Context, u preview.Update) {
-	if !preview.Notify(ctx, g.sink, u) {
-		// Avoid paying a timeout per chunk during an outage. The next
-		// successful update carries the entire draft as well as its delta.
-		g.retryAt = time.Now().Add(time.Second)
+	if preview.Notify(ctx, g.sink, u) {
+		g.resetAt = time.Time{}
+	} else {
+		g.resetAt = time.Now().Add(time.Second)
 	}
 }
 
@@ -49,8 +49,15 @@ func (g *Generation) Append(ctx context.Context, delta string) {
 		return
 	}
 	g.text.WriteString(delta)
-	if g.sink != nil && !time.Now().Before(g.retryAt) {
+	if g.sink == nil {
+		return
+	}
+	if g.resetAt.IsZero() {
 		g.publish(ctx, g.live.Content(delta, g.text.String()))
+	} else if !time.Now().Before(g.resetAt) {
+		// A timed-out publish may have reached viewers. Replace the whole
+		// preview instead of guessing which suffix they are missing.
+		g.publish(ctx, g.live.Reset(g.text.String()))
 	}
 }
 
@@ -65,8 +72,15 @@ func (g *Generation) Save(ctx context.Context, store *database.Conversations) er
 		return err
 	}
 	g.saved = true
-	if inserted {
-		preview.Notify(ctx, g.sink, g.live.End())
+	if inserted && g.sink != nil {
+		// The answer may finish during backoff. Repair the span before
+		// closing it, or fall back to a refresh of the committed answer.
+		if !g.resetAt.IsZero() {
+			g.publish(ctx, g.live.Reset(g.text.String()))
+		}
+		if g.resetAt.IsZero() {
+			preview.Notify(ctx, g.sink, g.live.End())
+		}
 	}
 	preview.Notify(ctx, g.sink, g.live.Refresh())
 	return nil

@@ -45,7 +45,7 @@ type Frame struct {
 }
 
 // Event is the supported subset of AG-UI 1.0 plus Chatz lifecycle hints.
-// Only text deltas contain generated content. Never copy raw provider events.
+// Only text deltas and resets carry generated content. Never copy raw provider events.
 type Event struct {
 	Type            string   `json:"type"`
 	ProtocolVersion string   `json:"protocolVersion,omitempty"`
@@ -54,6 +54,7 @@ type Event struct {
 	MessageID       id.ID    `json:"messageId,omitempty"`
 	Role            string   `json:"role,omitempty"`
 	Delta           string   `json:"delta,omitempty"`
+	Text            string   `json:"text,omitempty"`
 	Outcome         *Outcome `json:"outcome,omitempty"`
 	Usage           []Usage  `json:"usage,omitempty"`
 	Code            string   `json:"code,omitempty"`
@@ -134,31 +135,34 @@ type Draft struct {
 	Text     string
 }
 
-func (s Segment) text(event Event, draft *Draft) Update {
+func (s Segment) update(name string, event Event, draft *Draft) Update {
 	event.MessageID = s.MessageID
-	u := s.frame("agui", event)
+	u := s.frame(name, event)
 	u.Data.GenerationID = s.GenerationID
 	u.Draft = draft
 	return u
 }
 
 func (s Segment) Start() Update {
-	return s.text(Event{Type: "TEXT_MESSAGE_START", Role: "assistant"}, &Draft{ParentID: s.ParentID})
+	return s.update("agui", Event{Type: "TEXT_MESSAGE_START", Role: "assistant"}, &Draft{ParentID: s.ParentID})
 }
 
 func (s Segment) Content(delta, accumulated string) Update {
-	return s.text(Event{Type: "TEXT_MESSAGE_CONTENT", Delta: delta}, &Draft{ParentID: s.ParentID, Text: accumulated})
+	return s.update("agui", Event{Type: "TEXT_MESSAGE_CONTENT", Delta: delta}, &Draft{ParentID: s.ParentID, Text: accumulated})
+}
+
+// Reset opens or replaces this generation's preview, even if the viewer
+// missed the start or received a delta whose acknowledgement was lost.
+func (s Segment) Reset(text string) Update {
+	return s.update("chatz", Event{Type: "TEXT_RESET", Role: "assistant", Text: text}, &Draft{ParentID: s.ParentID, Text: text})
 }
 
 func (s Segment) End() Update {
-	return s.text(Event{Type: "TEXT_MESSAGE_END"}, nil)
+	return s.update("agui", Event{Type: "TEXT_MESSAGE_END"}, nil)
 }
 
 // Refresh asks viewers to read the saved answer and lets the adapter
 // discard this generation even when another attempt won the save.
 func (s Segment) Refresh() Update {
-	u := s.Scope.Refresh()
-	u.Data.GenerationID = s.GenerationID
-	u.Data.Event.MessageID = s.MessageID
-	return u
+	return s.update("chatz", Event{Type: "REFRESH"}, nil)
 }

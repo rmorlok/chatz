@@ -14,18 +14,21 @@ attachment and the Temporal model activity are separate implementation steps.
    Pass the first useful text to `Append` promptly, then batch later deltas.
    The generation keeps the full text in memory. A nil publisher disables
    previews. Calls have a 100 ms deadline. A failed publication pauses
-   further delta attempts for one second while buffering continues.
+   further delta attempts for one second while buffering continues. The
+   next eligible update sends a full `TEXT_RESET`. Repeat with the latest
+   text until a reset succeeds, then resume deltas.
 3. Call `Save` at completion. It [commits the answer](database.md#execution-and-delivery)
-   before sending a text end and a refresh. If another generation won, only
-   the refresh is sent. A failed save sends neither. The coordinator can
-   promote a follow-up and reserve a new segment before closing the run.
+   before sending a text end and a refresh. If a gap remains, attempt a
+   reset before ending the span. If that fails, skip the end and request
+   a refresh. If another generation won, send only the refresh. A failed
+   save sends neither.
 
 ## Consuming updates
 
 Implement [`preview.Publisher`](../internal/preview/preview.go) to receive
 updates. Route by `ConversationID`. Use `Name` as the SSE event name and
 serialize `Data` as the frame body. The transport assigns the cursor. The
-routing ID and full draft are excluded from the wire fixture.
+routing ID and internal `Draft` are excluded from the wire fixture.
 
 | Field | Meaning |
 | --- | --- |
@@ -42,6 +45,12 @@ usage by provider and model for the run. Omit unknown counts and preserve
 reported zeros. `chatz` frames announce queued input, promotion, turn status
 and refresh requests. Load saved state on refresh and periodically while
 waiting, since any hint may be lost.
+
+On a `chatz` frame with `event.type = TEXT_RESET`, open the assistant span
+if the start was missed and replace its contents with `event.text`. Apply
+this only to the current message and generation. A timed-out delta may
+already be visible, so appending reset text would duplicate the prefix.
+Continue appending subsequent AG-UI deltas to the replacement.
 
 For a draft, pair the frame IDs with `Draft.ParentID` and `Draft.Text`.
 A replacement generation starts with an empty buffer. Discard the old

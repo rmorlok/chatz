@@ -28,7 +28,7 @@ func TestEventsV1(t *testing.T) {
 		},
 		"cancelled": {
 			run.RunStarted(), segment.Start(), segment.Content("Meet on ", "Meet on "),
-			run.Status("stopping"), segment.End(), run.RunFinished(true), run.Refresh(),
+			segment.Reset("Meet on Friday"), run.Status("stopping"), segment.End(), run.RunFinished(true), run.Refresh(),
 		},
 		"failed": {
 			run.RunStarted(), run.RunError(Usage{Provider: "demo", Model: "scripted", OutputTokens: new(int64(0))}),

@@ -202,6 +202,8 @@ data: {"v":1,"branchId":"brn_Q5mW3pR8tH2zN6kL","turnId":"trn_x7Cq5Gm2L9paB4Vr","
 
 Open a turn with `RUN_STARTED`. Each visible segment uses `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. Close spans before reporting `RUN_FINISHED` with the outcome or `RUN_ERROR` with a safe code. Chatz frames cover queued input, turn status and refresh hints. Viewers can miss any frame, including the last. Keep inspector details out of the live stream.
 
+An update that never reached Redis leaves no gap in stream cursors. After a failed start or delta, the producer sends a Chatz `TEXT_RESET` with the complete preview before resuming deltas. The adapter opens or replaces the matching generation's text span, even if the original publish succeeded and only its acknowledgement was lost.
+
 ### Saving an answer, steering and Stop
 
 Save each completed assistant segment once as an immutable message using the ID reserved in workflow state. Advance the expected head in the same transaction. If a worker loses confirmation, look up the message by ID and verify its turn and branch before repeating work. Competing workers can repeat a model call, but only one can advance the same head. The saved result takes precedence over every draft.
