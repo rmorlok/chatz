@@ -77,8 +77,10 @@ even if Temporal and the worker are offline.
 
 The message ID is reserved until the worker adds the message to the transcript.
 The first prompt can name an untitled chat. Manual titles take precedence.
-The API currently supports queueing and withdrawal. Worker execution and
-display of queued inputs in snapshots are planned separately.
+With the worker running, reload the conversation to see each admitted
+message and its fixed stub answer. Queued inputs are absent from snapshots.
+The stub currently handles each message, including a follow-up, in its
+own turn. Steering within a turn is planned separately.
 
 If the head changed, reload the branch on `409`. A follow-up can still be
 accepted when the observed turn's answer directly follows the expected head.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/rmorlok/chatz/internal/auth"
 	"github.com/rmorlok/chatz/internal/config"
+	"github.com/rmorlok/chatz/internal/coordinator"
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/relay"
 )
@@ -23,6 +24,12 @@ import (
 type endpoint struct {
 	name   string
 	server *http.Server
+}
+
+type workerTasks struct {
+	startPoller func() error
+	stopPoller  func()
+	runRelay    func(context.Context)
 }
 
 func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint {
@@ -67,7 +74,7 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 			newEndpoint("api", cfg.API.Address, r),
 			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
 	}
-	var runWorker func(context.Context)
+	var tasks *workerTasks
 	if cfg.Worker != nil {
 		clients, err := openClients(ctx, config.Worker, cfg, logger)
 		if err != nil {
@@ -76,32 +83,44 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		defer clients.close()
 		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready, clients)))
 		if conversations != nil && clients.temporal != nil {
-			runWorker = relay.New(conversations, clients.temporal, logger).Run
+			poller := coordinator.NewWorker(clients.temporal, conversations)
+			tasks = &workerTasks{
+				startPoller: poller.Start,
+				stopPoller:  poller.Stop,
+				runRelay:    relay.New(conversations, clients.temporal, logger).Run,
+			}
 		}
 	}
-	return serve(ctx, logger, endpoints, &ready, net.Listen, runWorker)
+	return serve(ctx, logger, endpoints, &ready, net.Listen, tasks)
 }
 
 // Bind everything before admitting requests. A bind or serving failure in
 // either role tears down the entire process, just like SIGTERM.
 func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready *atomic.Bool,
-	listen func(string, string) (net.Listener, error), runWorker func(context.Context)) error {
-	listeners := make([]net.Listener, len(endpoints))
-	for i, ep := range endpoints {
+	listen func(string, string) (net.Listener, error), tasks *workerTasks) error {
+	var listeners []net.Listener
+	closeListeners := func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}
+	for _, ep := range endpoints {
 		ln, err := listen("tcp", ep.server.Addr)
 		if err != nil {
-			for _, l := range listeners[:i] {
-				_ = l.Close()
-			}
+			closeListeners()
 			return fmt.Errorf("cannot bind %s listener, check its configured address and port", ep.name)
 		}
-		listeners[i] = ln
+		listeners = append(listeners, ln)
+	}
+	if tasks != nil && tasks.startPoller() != nil {
+		closeListeners()
+		return errors.New("cannot start Temporal worker")
 	}
 
 	var wg sync.WaitGroup
-	workerCtx, stopWorker := context.WithCancel(ctx)
-	if runWorker != nil {
-		wg.Go(func() { runWorker(workerCtx) })
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	if tasks != nil {
+		wg.Go(func() { tasks.runRelay(relayCtx) })
 	}
 	exits := make(chan error, len(endpoints))
 	for i, ep := range endpoints {
@@ -123,9 +142,12 @@ func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready
 	case failure = <-exits:
 	}
 	ready.Store(false)
-	stopWorker()
+	stopRelay()
 	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if tasks != nil {
+		wg.Go(tasks.stopPoller)
+	}
 	for _, ep := range endpoints {
 		wg.Go(func() {
 			if ep.server.Shutdown(drain) != nil {

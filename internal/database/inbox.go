@@ -1,0 +1,67 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/rmorlok/chatz/internal/id"
+)
+
+const commandPageSize = 32
+
+// applyCommands runs under the conversation lock with the saved counters.
+// Sends and withdrawals already changed the queue at acceptance, so one
+// statement can classify the entire prefix without reading prompts into Go.
+// Admission separately consumes queued inputs in command sequence order.
+func applyCommands(ctx context.Context, tx DB, conversation id.ID, appliedThrough, commandSeq int64, now time.Time) (int64, error) {
+	if appliedThrough == commandSeq {
+		return appliedThrough, nil
+	}
+	end := appliedThrough + min(commandSeq-appliedThrough, commandPageSize)
+	var through int64
+	err := tx.QueryRowContext(ctx, `
+		WITH page AS (
+			SELECT c.command_seq, CASE
+				WHEN c.kind = 'send' AND c.disposition = 'cancelled' AND p.message_id IS NULL THEN 'cancelled'
+				WHEN c.kind = 'send' AND c.disposition = 'pending' AND p.disposition = 'queued'
+					AND c.target_ids->>'messageId' = p.message_id
+					AND c.target_ids->>'branchId' = p.branch_id
+					AND c.target_ids->>'turnId' IS NOT DISTINCT FROM p.target_turn_id
+					AND c.receipt @> jsonb_build_object('messageId', p.message_id,
+						'commandId', c.command_id, 'commandSeq', c.command_seq::text) THEN 'queued'
+				WHEN c.kind = 'cancel' AND c.disposition = 'pending' AND c.receipt = '{}' AND p.message_id IS NULL
+					AND target.kind = 'send' AND target.disposition = 'cancelled'
+					AND target.command_seq < c.command_seq
+					AND target.target_ids->>'messageId' = c.target_ids->>'messageId' THEN 'applied'
+				ELSE 'rejected'
+			END AS disposition
+			FROM conversation_commands c
+			LEFT JOIN pending_inputs p USING (conversation_id, command_seq)
+			LEFT JOIN conversation_commands target ON target.conversation_id = c.conversation_id
+				AND target.command_id = c.target_ids->>'commandId'
+			WHERE c.conversation_id = $1 AND c.command_seq > $2 AND c.command_seq <= $3
+				AND c.applied_at IS NULL
+		), applied AS (
+			UPDATE conversation_commands c
+			SET disposition = page.disposition, applied_at = $4, updated_at = $4, lease_until = NULL
+			FROM page WHERE c.conversation_id = $1 AND c.command_seq = page.command_seq
+			RETURNING c.command_seq, c.disposition
+		), rejected AS (
+			DELETE FROM pending_inputs p USING applied a
+			WHERE p.conversation_id = $1 AND p.command_seq = a.command_seq AND a.disposition = 'rejected'
+		)
+		UPDATE conversations SET applied_through = $3
+		WHERE id = $1 AND applied_through = $2 AND (SELECT count(*) FROM applied) = $3 - $2
+		RETURNING applied_through`, conversation, appliedThrough, end, now).Scan(&through)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A missing sequence is a broken inbox, not a rejectable command.
+		// Abort the transaction so even a partial page remains unacknowledged.
+		return appliedThrough, errors.New("conversation inbox is not contiguous")
+	}
+	if err != nil {
+		return appliedThrough, err
+	}
+	return through, nil
+}

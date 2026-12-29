@@ -127,11 +127,17 @@ After a successful signal, the relay waits one minute before waking the
 coordinator again if commands remain unapplied. Only reconciliation advances
 `applied_through` and sets `applied_at` alongside the command effects.
 
-Delivery and admission are separate. Even after the workflow has applied the
-send command, `CancelInput` can withdraw its queued input. Admission must take
-the same conversation lock and consume the queued row in the transaction
-that appends the user message with its reserved ID, client ID and turn ID.
-Keep the receipt in either case so retries cannot enqueue the message again.
+`Reconcile` applies up to 32 consecutive commands under the conversation
+lock. Invalid commands receive a rejection. A sequence gap rolls back the
+page. When caught up and idle, it selects the oldest queued input across
+branches and reserves turn and assistant message IDs in the activity result.
+
+Even after reconciliation, `CancelInput` can withdraw a queued input.
+`StartTurn` takes the same lock, checks access, epochs, head, command
+watermark and queue position, then consumes the input, appends the user
+message and starts the turn in one transaction. The receipt survives both
+withdrawal and admission. A retry can identify an earlier promotion by its
+message and turn IDs.
 
 Reserve an `AssistantSegment` with a new message ID and the turn's expected
 parent before dispatch. Reuse it on retry. `AssistantSaved` checks for a
@@ -144,8 +150,9 @@ current access, visibility and epoch checks.
 the original head and running turn. In one transaction it inserts the
 immutable answer and advances the head, revisions and saved event counters.
 The first committed answer wins even if another attempt produced different
-text. The turn stays open for steering. Only `MarkSeen` advances the viewer's
-read position.
+text. The turn stays open until `SettleTurn` checks the command watermark
+and branch again. A saved answer takes precedence over a lost activity
+reply. Only `MarkSeen` advances the viewer's read position.
 
 [Live previews](previews.md) use a separate stream cursor. In-flight text,
 retry policy and provider diagnostics stay outside PostgreSQL.

@@ -16,9 +16,10 @@ It exercises the local OIDC provider, API and Vite with two accounts and a
 disposable database. No external identity, model key or host DNS edits are required.
 
 Use the [conversation API](docs/conversation-api.md) to manage private chats,
-queue messages and withdraw pending input. The [worker relay](docs/clients.md#command-delivery)
-signals Temporal when commands are available. The coordinator that processes
-them is still pending. Chat, archive and plugin panels are still placeholders.
+queue messages and withdraw pending input. The [worker](docs/clients.md#command-delivery)
+runs one Temporal workflow per conversation. It saves a fixed stub answer
+for each turn without calling a model provider. Chat, archive and plugin
+panels are still placeholders.
 
 ## Run the Go services
 
@@ -40,8 +41,9 @@ and allow up to ten seconds for in-flight requests to drain.
 
 Check startup with `curl -f http://127.0.0.1:8092/readyz`. Keep probe ports
 off the public ingress. Readiness checks include schema compatibility at
-startup and Redis availability when configured. The worker has no task
-handlers yet. The minimal configuration above starts the listeners with
+startup and Redis availability when configured. The worker runs the relay
+and coordinator when both PostgreSQL and Temporal are configured.
+The minimal configuration above starts the listeners with
 private access disabled. To serve the [embedded UI](web/README.md#production-bundle),
 build the web assets first and compile Go with `-tags web`.
 
