@@ -27,9 +27,10 @@ type endpoint struct {
 }
 
 type workerTasks struct {
-	startPoller func() error
-	stopPoller  func()
-	runRelay    func(context.Context)
+	startPoller  func() error
+	stopPoller   func()
+	pollerFailed <-chan struct{}
+	runRelay     func(context.Context)
 }
 
 func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint {
@@ -83,11 +84,12 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		defer clients.close()
 		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready, clients)))
 		if conversations != nil && clients.temporal != nil {
-			poller := coordinator.NewWorker(clients.temporal, conversations)
+			poller, failed := coordinator.NewWorker(clients.temporal, conversations)
 			tasks = &workerTasks{
-				startPoller: poller.Start,
-				stopPoller:  poller.Stop,
-				runRelay:    relay.New(conversations, clients.temporal, logger).Run,
+				startPoller:  poller.Start,
+				stopPoller:   poller.Stop,
+				pollerFailed: failed,
+				runRelay:     relay.New(conversations, clients.temporal, logger).Run,
 			}
 		}
 	}
@@ -119,7 +121,9 @@ func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready
 
 	var wg sync.WaitGroup
 	relayCtx, stopRelay := context.WithCancel(ctx)
+	var pollerFailed <-chan struct{}
 	if tasks != nil {
+		pollerFailed = tasks.pollerFailed
 		wg.Go(func() { tasks.runRelay(relayCtx) })
 	}
 	exits := make(chan error, len(endpoints))
@@ -139,6 +143,8 @@ func serve(ctx context.Context, logger *slog.Logger, endpoints []endpoint, ready
 	var failure error
 	select {
 	case <-ctx.Done():
+	case <-pollerFailed:
+		failure = errors.New("Temporal worker stopped after a fatal polling error")
 	case failure = <-exits:
 	}
 	ready.Store(false)

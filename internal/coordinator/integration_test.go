@@ -38,7 +38,7 @@ func TestTemporalCoordinatorReplay(t *testing.T) {
 	owner := id.New(id.PrefixUser)
 	// Keep the worker off the shared queue used by relay-only tests.
 	queue := relay.TaskQueue + "-" + owner.String()
-	w := newWorker(c, store, queue)
+	w, _ := newWorker(c, store, queue)
 	require.NoError(t, w.Start())
 	defer w.Stop()
 

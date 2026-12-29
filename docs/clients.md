@@ -62,6 +62,8 @@ With both PostgreSQL and Temporal configured, `serve worker` and `serve all`
 start the Temporal worker and command relay after the listeners bind.
 Each relay polls every 250 ms when idle and drains ready conversations
 immediately. Shutdown stops both tasks before closing either client.
+If Temporal stops polling after a fatal error, the process clears readiness,
+drains its listeners, and exits with an error so the supervisor can restart it.
 
 The relay uses Signal-With-Start for `Conversation.v1` on task queue
 `chatz-conversations`. All branches share the workflow ID

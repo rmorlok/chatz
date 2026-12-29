@@ -71,6 +71,11 @@ func TestWorkerStartFailureClosesListeners(t *testing.T) {
 }
 
 func TestCoordinatedDrain(t *testing.T) {
+	t.Run("shutdown", func(t *testing.T) { testCoordinatedDrain(t, false) })
+	t.Run("fatal polling error", func(t *testing.T) { testCoordinatedDrain(t, true) })
+}
+
+func testCoordinatedDrain(t *testing.T, fatalPoll bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started := make(chan struct{})
@@ -92,13 +97,15 @@ func TestCoordinatedDrain(t *testing.T) {
 	}
 	var listeners testListeners
 	done := make(chan error, 1)
+	pollerFailed := make(chan struct{})
 	var polling, relayStopped atomic.Bool
 	tasks := &workerTasks{
 		startPoller: func() error {
 			polling.Store(true)
 			return nil
 		},
-		stopPoller: func() { polling.Store(false) },
+		stopPoller:   func() { polling.Store(false) },
+		pollerFailed: pollerFailed,
 		runRelay: func(ctx context.Context) {
 			<-ctx.Done()
 			relayStopped.Store(true)
@@ -130,7 +137,11 @@ func TestCoordinatedDrain(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("request did not reach handler")
 	}
-	cancel()
+	if fatalPoll {
+		close(pollerFailed)
+	} else {
+		cancel()
+	}
 	require.Eventually(t, func() bool { return !ready.Load() }, time.Second, time.Millisecond)
 	select {
 	case <-done:
@@ -141,7 +152,12 @@ func TestCoordinatedDrain(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, <-response)
 	select {
 	case err := <-done:
-		require.NoError(t, err)
+		if fatalPoll {
+			require.ErrorContains(t, err, "fatal polling error")
+			require.NoError(t, ctx.Err(), "polling failure must initiate shutdown independently")
+		} else {
+			require.NoError(t, err)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("shutdown stalled")
 	}

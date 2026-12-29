@@ -22,19 +22,25 @@ const (
 	settleName    = "Conversation.SettleTurn.v1"
 )
 
-func NewWorker(c client.Client, store *database.Conversations) worker.Worker {
+// NewWorker returns the poller and a channel closed on fatal polling failure.
+// The caller must still call Stop to wait for SDK cleanup.
+func NewWorker(c client.Client, store *database.Conversations) (worker.Worker, <-chan struct{}) {
 	return newWorker(c, store, relay.TaskQueue)
 }
 
-func newWorker(c client.Client, store *database.Conversations, queue string) worker.Worker {
-	w := worker.New(c, queue, worker.Options{})
+func newWorker(c client.Client, store *database.Conversations, queue string) (worker.Worker, <-chan struct{}) {
+	failed := make(chan struct{})
+	w := worker.New(c, queue, worker.Options{
+		// The SDK invokes this once, possibly after shutdown has begun.
+		OnFatalError: func(error) { close(failed) },
+	})
 	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: relay.WorkflowName})
 	a := &activities{store: store}
 	w.RegisterActivityWithOptions(a.Reconcile, activity.RegisterOptions{Name: reconcileName})
 	w.RegisterActivityWithOptions(a.Start, activity.RegisterOptions{Name: startName})
 	w.RegisterActivityWithOptions(a.Generate, activity.RegisterOptions{Name: generateName})
 	w.RegisterActivityWithOptions(a.Settle, activity.RegisterOptions{Name: settleName})
-	return w
+	return w, failed
 }
 
 type activities struct {
