@@ -133,10 +133,22 @@ the same conversation lock and consume the queued row in the transaction
 that appends the user message with its reserved ID, client ID and turn ID.
 Keep the receipt in either case so retries cannot enqueue the message again.
 
-The Redis stream has a separate cursor.
-The [streaming design](design/02-conversations.md#stream-and-recovery-protocol)
-keeps in-flight text and live updates out of PostgreSQL. Temporal or the
-activity owns retries and backoff.
+Reserve an `AssistantSegment` with a new message ID and the turn's expected
+parent before dispatch. Reuse it on retry. `AssistantSaved` checks for a
+completed assistant message bound to that conversation, origin branch, turn
+and parent. A fork that inherits the message cannot claim it. A matching
+save can be recovered after the head advances or the turn ends, subject to
+current access, visibility and epoch checks.
+
+`SaveAssistant` performs the same check under lock. A new save requires
+the original head and running turn. In one transaction it inserts the
+immutable answer and advances the head, revisions and saved event counters.
+The first committed answer wins even if another attempt produced different
+text. The turn stays open for steering. Only `MarkSeen` advances the viewer's
+read position.
+
+[Live previews](previews.md) use a separate stream cursor. In-flight text,
+retry policy and provider diagnostics stay outside PostgreSQL.
 
 After archive, revocation or deletion, `stopClosedTurn` can mark the matching
 active turn as stopping. The turn retains its slot until cancellation settles.

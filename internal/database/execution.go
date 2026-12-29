@@ -10,7 +10,8 @@ import (
 
 var ErrStaleTurn = errors.New("turn is no longer current")
 
-type turnScope struct {
+// TurnScope captures the branch, parent and access checks for one step.
+type TurnScope struct {
 	OwnerID, ConversationID, BranchID, ExpectedHeadID, TurnID id.ID
 	OwnerAccessEpoch, ExecutionEpoch                          int64
 }
@@ -18,7 +19,25 @@ type turnScope struct {
 // withTurn runs one durable change, such as starting a turn or saving a
 // completed assistant message. A nil TurnID requires an idle conversation.
 // Provider calls, draft streaming and retries stay outside this transaction.
-func (c *Conversations) withTurn(ctx context.Context, s turnScope, fn func(DB, Conversation, Branch) error) error {
+func (c *Conversations) withTurn(ctx context.Context, s TurnScope, fn func(DB, Conversation, Branch) error) error {
+	return c.withExecutionBranch(ctx, s, func(tx DB, current Conversation, branch Branch) error {
+		if err := s.lockCurrent(ctx, tx, branch); err != nil {
+			return err
+		}
+		return fn(tx, current, branch)
+	})
+}
+
+func (s TurnScope) lockCurrent(ctx context.Context, tx DB, branch Branch) error {
+	if branch.HeadMessageID != s.ExpectedHeadID {
+		return branch.conflict()
+	}
+	return lockTurn(ctx, tx, branch, s.TurnID)
+}
+
+// Recheck access and both epochs even when recovering an earlier save.
+// Only new work requires the original head and running turn to still match.
+func (c *Conversations) withExecutionBranch(ctx context.Context, s TurnScope, fn func(DB, Conversation, Branch) error) error {
 	if s.ConversationID.ValidatePrefix(id.PrefixConversation) != nil || s.BranchID.ValidatePrefix(id.PrefixBranch) != nil ||
 		(!s.TurnID.IsNil() && s.TurnID.ValidatePrefix(id.PrefixTurn) != nil) ||
 		(!s.ExpectedHeadID.IsNil() && s.ExpectedHeadID.ValidatePrefix(id.PrefixMessage) != nil) ||
@@ -45,12 +64,6 @@ func (c *Conversations) withTurn(ctx context.Context, s turnScope, fn func(DB, C
 		}
 		branch, err := lockBranch(ctx, tx, s.OwnerID, s.ConversationID, s.BranchID)
 		if err != nil {
-			return err
-		}
-		if branch.HeadMessageID != s.ExpectedHeadID {
-			return branch.conflict()
-		}
-		if err := lockTurn(ctx, tx, branch, s.TurnID); err != nil {
 			return err
 		}
 		return fn(tx, current, branch)

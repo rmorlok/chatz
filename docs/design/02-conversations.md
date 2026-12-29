@@ -152,6 +152,8 @@ Reject unauthenticated access with `401`. Return `404` for inaccessible resource
 
 ## Stream and recovery protocol
 
+See the [Go publisher contract and shared JSON fixtures](../previews.md) for the implemented subset.
+
 Use [AG-UI 1.0 lifecycle and message events](https://docs.ag-ui.com/spec/1.0/events/lifecycle) inside a versioned Chatz transport. `threadId = branch_id` prevents a branch switch from merging incompatible histories. `runId = turn_id` survives a worker retry. `messageId` stays stable from the first delta to the final immutable message. Temporal Run IDs never appear in that mapping.
 
 The [standard POST/SSE binding](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse) cannot re-enter a broken run. Chatz separates command acceptance and attachment. The React adapter unwraps AG-UI payloads, handles Chatz lifecycle changes itself, and restores open spans from a snapshot before applying additional deltas. An arbitrary AG-UI HTTP client requires this adapter.
@@ -199,6 +201,8 @@ data: {"v":1,"branchId":"brn_Q5mW3pR8tH2zN6kL","turnId":"trn_x7Cq5Gm2L9paB4Vr","
 ```
 
 Open a turn with `RUN_STARTED`. Each visible segment uses `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. Close spans before reporting `RUN_FINISHED` with the outcome or `RUN_ERROR` with a safe code. Chatz frames cover queued input, turn status and refresh hints. Viewers can miss any frame, including the last. Keep inspector details out of the live stream.
+
+An update that never reached Redis leaves no gap in stream cursors. After a failed start or delta, the producer sends a Chatz `TEXT_RESET` with the complete preview before resuming deltas. The adapter opens or replaces the matching generation's text span, even if the original publish succeeded and only its acknowledgement was lost.
 
 ### Saving an answer, steering and Stop
 

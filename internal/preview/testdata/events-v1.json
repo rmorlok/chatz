@@ -1,0 +1,251 @@
+{
+  "success": [
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "event": {
+          "type": "INPUT_QUEUED",
+          "commandId": "cmd_7Ks9mPqR2xvN3bXY",
+          "messageId": "msg_7Ks9mPqR2xvN3bXY",
+          "commandSeq": "9007199254740993"
+        }
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {"type":"INPUT_PROMOTED","messageId":"msg_7Ks9mPqR2xvN3bXY"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_STARTED",
+          "protocolVersion": "1.0",
+          "threadId": "brn_Q5mW3pR8tH2zN6kL",
+          "runId": "trn_x7Cq5Gm2L9paB4Vr"
+        }
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {"type":"TURN_STATUS","status":"working"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_START","role":"assistant","messageId":"msg_Zp72M4skWq8v3TNf"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg_Zp72M4skWq8v3TNf","delta":"Meet on "}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg_Zp72M4skWq8v3TNf","delta":"Friday"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_END","messageId":"msg_Zp72M4skWq8v3TNf"}
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"REFRESH","messageId":"msg_Zp72M4skWq8v3TNf"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_FINISHED",
+          "threadId": "brn_Q5mW3pR8tH2zN6kL",
+          "runId": "trn_x7Cq5Gm2L9paB4Vr",
+          "outcome": {"type": "success"},
+          "usage": [
+            {
+              "provider": "demo",
+              "model": "scripted",
+              "inputTokens": 12,
+              "outputTokens": 3,
+              "totalTokens": 15
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "cancelled": [
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_STARTED",
+          "protocolVersion": "1.0",
+          "threadId": "brn_Q5mW3pR8tH2zN6kL",
+          "runId": "trn_x7Cq5Gm2L9paB4Vr"
+        }
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_START","role":"assistant","messageId":"msg_Zp72M4skWq8v3TNf"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_CONTENT","messageId":"msg_Zp72M4skWq8v3TNf","delta":"Meet on "}
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {
+          "type": "TEXT_RESET",
+          "role": "assistant",
+          "messageId": "msg_Zp72M4skWq8v3TNf",
+          "text": "Meet on Friday"
+        }
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {"type":"TURN_STATUS","status":"stopping"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "generationId": "rsp_6bFxYQ8v3PLd0cTm",
+        "event": {"type":"TEXT_MESSAGE_END","messageId":"msg_Zp72M4skWq8v3TNf"}
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_FINISHED",
+          "threadId": "brn_Q5mW3pR8tH2zN6kL",
+          "runId": "trn_x7Cq5Gm2L9paB4Vr",
+          "outcome": {"type": "cancelled"}
+        }
+      }
+    },
+    {
+      "event": "chatz",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {"type":"REFRESH"}
+      }
+    }
+  ],
+  "failed": [
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_STARTED",
+          "protocolVersion": "1.0",
+          "threadId": "brn_Q5mW3pR8tH2zN6kL",
+          "runId": "trn_x7Cq5Gm2L9paB4Vr"
+        }
+      }
+    },
+    {
+      "event": "agui",
+      "data": {
+        "v": 1,
+        "branchId": "brn_Q5mW3pR8tH2zN6kL",
+        "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+        "event": {
+          "type": "RUN_ERROR",
+          "code": "generation_failed",
+          "message": "The assistant could not finish the answer.",
+          "usage": [
+            {
+              "provider": "demo",
+              "model": "scripted",
+              "outputTokens": 0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
