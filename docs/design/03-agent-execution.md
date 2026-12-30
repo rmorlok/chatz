@@ -151,13 +151,14 @@ activity errors, heartbeat details, search attributes and logs.
 
 | Activity contract | Input from the workflow | Result recorded in Temporal |
 | --- | --- | --- |
-| Reconcile | Conversation ID and cursor | Applied cursor, queued IDs, active turn and access state |
-| Start turn | Queued input, branch and expected head | Turn ID, promoted user message ID, reserved assistant message ID and epochs |
+| Reconcile | Conversation ID, cursor and any in-flight segment | Applied cursor, access state, active turn or next input with reserved turn and assistant message IDs |
+| Start turn | Reserved IDs, queued input ID, branch, expected head, epochs and watermark | Admission confirmed or reconcile again |
 | Generate answer | Turn, branch, expected head, message ID, agent version and epochs | Saved message ID or sanitized outcome |
 | Settle turn | Turn ID, expected head and command watermark | Closed, suspended, or a new head and reserved message ID for steering |
 
 Use the same reserved message ID for every retry of one assistant segment.
-Generate the ID in an activity before dispatch and keep it in the workflow.
+Reserve the initial IDs in Reconcile so retries of Start turn receive the
+same plan even if the database committed before the activity reply was lost.
 Recover an already promoted input by its stable message ID and associated
 turn. When settling, return to the loop if new commands affect the decision.
 

@@ -13,31 +13,69 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type testListeners []net.Listener
+
+func (listeners *testListeners) listen(network, addr string) (net.Listener, error) {
+	ln, err := net.Listen(network, addr)
+	if err == nil {
+		*listeners = append(*listeners, ln)
+	}
+	return ln, err
+}
+
 func TestBindFailureClosesOtherListeners(t *testing.T) {
-	var first net.Listener
-	listen := func(_, addr string) (net.Listener, error) {
-		if first != nil {
+	var listeners testListeners
+	listen := func(network, addr string) (net.Listener, error) {
+		if len(listeners) > 0 {
 			return nil, errors.New("sensitive bind error")
 		}
-		var err error
-		first, err = net.Listen("tcp", addr)
-		return first, err
+		return listeners.listen(network, addr)
 	}
 	var ready atomic.Bool
 	endpoints := []endpoint{
 		newEndpoint("api", "127.0.0.1:0", http.NotFoundHandler()),
 		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 	}
-	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listen, func(context.Context) {
+	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listen, &workerTasks{startPoller: func() error {
 		t.Error("worker started before listeners were bound")
-	})
+		return errors.New("unexpected start")
+	}})
 	require.ErrorContains(t, err, "worker-health")
 	require.NotContains(t, err.Error(), "sensitive")
 	require.False(t, ready.Load())
-	require.ErrorIs(t, first.Close(), net.ErrClosed)
+	require.ErrorIs(t, listeners[0].Close(), net.ErrClosed)
+}
+
+func TestWorkerStartFailureClosesListeners(t *testing.T) {
+	var ready atomic.Bool
+	var listeners testListeners
+	endpoints := []endpoint{
+		newEndpoint("api", "127.0.0.1:0", http.NotFoundHandler()),
+		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
+	}
+	tasks := &workerTasks{
+		startPoller: func() error {
+			require.Len(t, listeners, len(endpoints))
+			require.False(t, ready.Load())
+			return errors.New("sensitive Temporal error")
+		},
+		runRelay: func(context.Context) { t.Error("relay started without poller") },
+	}
+	err := serve(t.Context(), NewLogger(io.Discard), endpoints, &ready, listeners.listen, tasks)
+	require.ErrorContains(t, err, "Temporal worker")
+	require.NotContains(t, err.Error(), "sensitive")
+	require.False(t, ready.Load())
+	for _, ln := range listeners {
+		require.ErrorIs(t, ln.Close(), net.ErrClosed)
+	}
 }
 
 func TestCoordinatedDrain(t *testing.T) {
+	t.Run("shutdown", func(t *testing.T) { testCoordinatedDrain(t, false) })
+	t.Run("fatal polling error", func(t *testing.T) { testCoordinatedDrain(t, true) })
+}
+
+func testCoordinatedDrain(t *testing.T, fatalPoll bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started := make(chan struct{})
@@ -57,22 +95,25 @@ func TestCoordinatedDrain(t *testing.T) {
 		newEndpoint("api-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 		newEndpoint("worker-health", "127.0.0.1:0", probes(&ready, &roleClients{})),
 	}
-	var listeners []net.Listener
-	listen := func(network, addr string) (net.Listener, error) {
-		ln, err := net.Listen(network, addr)
-		if err == nil {
-			listeners = append(listeners, ln)
-		}
-		return ln, err
-	}
+	var listeners testListeners
 	done := make(chan error, 1)
-	workerStopped := make(chan struct{})
-	runWorker := func(ctx context.Context) {
-		<-ctx.Done()
-		close(workerStopped)
+	pollerFailed := make(chan struct{})
+	var polling, relayStopped atomic.Bool
+	tasks := &workerTasks{
+		startPoller: func() error {
+			polling.Store(true)
+			return nil
+		},
+		stopPoller:   func() { polling.Store(false) },
+		pollerFailed: pollerFailed,
+		runRelay: func(ctx context.Context) {
+			<-ctx.Done()
+			relayStopped.Store(true)
+		},
 	}
-	go func() { done <- serve(ctx, NewLogger(io.Discard), endpoints, &ready, listen, runWorker) }()
+	go func() { done <- serve(ctx, NewLogger(io.Discard), endpoints, &ready, listeners.listen, tasks) }()
 	require.Eventually(t, ready.Load, 3*time.Second, time.Millisecond)
+	require.True(t, polling.Load())
 	client := &http.Client{Timeout: 5 * time.Second}
 	defer client.CloseIdleConnections()
 	for _, ln := range listeners[1:] {
@@ -96,7 +137,11 @@ func TestCoordinatedDrain(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("request did not reach handler")
 	}
-	cancel()
+	if fatalPoll {
+		close(pollerFailed)
+	} else {
+		cancel()
+	}
 	require.Eventually(t, func() bool { return !ready.Load() }, time.Second, time.Millisecond)
 	select {
 	case <-done:
@@ -107,15 +152,17 @@ func TestCoordinatedDrain(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, <-response)
 	select {
 	case err := <-done:
-		require.NoError(t, err)
+		if fatalPoll {
+			require.ErrorContains(t, err, "fatal polling error")
+			require.NoError(t, ctx.Err(), "polling failure must initiate shutdown independently")
+		} else {
+			require.NoError(t, err)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("shutdown stalled")
 	}
-	select {
-	case <-workerStopped:
-	default:
-		t.Fatal("worker still running after shutdown")
-	}
+	require.True(t, relayStopped.Load())
+	require.False(t, polling.Load())
 	for _, ln := range listeners {
 		conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 		if conn != nil {

@@ -59,9 +59,11 @@ background checks and releases the clients.
 ## Command delivery
 
 With both PostgreSQL and Temporal configured, `serve worker` and `serve all`
-run the command relay after the listeners bind. Each relay polls every 250 ms
-when idle and drains ready conversations immediately. Shutdown cancels the
-relay before closing either client.
+start the Temporal worker and command relay after the listeners bind.
+Each relay polls every 250 ms when idle and drains ready conversations
+immediately. Shutdown stops both tasks before closing either client.
+If Temporal stops polling after a fatal error, the process clears readiness,
+drains its listeners, and exits with an error so the supervisor can restart it.
 
 The relay uses Signal-With-Start for `Conversation.v1` on task queue
 `chatz-conversations`. All branches share the workflow ID
@@ -73,9 +75,18 @@ completed workflow stays closed.
 
 If Temporal becomes unavailable after startup, the API continues to queue
 input. The relay logs a delivery failure and retries from the
-[PostgreSQL inbox](database.md#execution-and-delivery). The current worker
-can start and signal the workflow. Until the coordinator is implemented,
-expect pending workflow tasks in Temporal and queued messages in PostgreSQL.
+[PostgreSQL inbox](database.md#execution-and-delivery).
+
+The coordinator checks the inbox on entry and after each wake-up or model
+completion. It waits for signals while idle. One turn can run across all
+branches at a time. Other conversations can progress independently. The
+current `stub.v1` activity saves a fixed response without provider credentials
+or live previews. Reload the conversation to see committed messages.
+
+When Temporal suggests Continue-As-New, the coordinator finishes the active
+turn and checks for late signals. The next run receives the conversation ID,
+command cursor and agent version. It recovers the queue from PostgreSQL.
+Prompts, generated text and database error details stay out of workflow history.
 
 ## Integration test
 
@@ -104,3 +115,9 @@ CHATZ_TEST_TEMPORAL_ADDRESS=127.0.0.1:17233 go test -count=1 ./internal/relay -r
 The [PostgreSQL test setup](database.md#testing) also exercises two relays
 with a Temporal test double to simulate outages, reordered signals, lost
 replies and a worker crash.
+
+To exercise the coordinator and replay completed histories, set
+`CHATZ_TEST_TEMPORAL_ADDRESS=127.0.0.1:17233` alongside the disposable
+PostgreSQL test variables in that setup and run
+`go test -race -count=1 ./internal/coordinator -run '^TestTemporalCoordinatorReplay$'`.
+The test uses its own task queue in the `chatz` namespace.

@@ -20,18 +20,25 @@ const (
 	SignalName   = "commands_available"
 )
 
-// Input and CommandsAvailable are the entire Temporal payload. Through
-// is a hint. The coordinator reads the inbox in order from applied_through.
+// The relay supplies only the conversation ID. A coordinator can checkpoint
+// the cursor and pinned agent version when continuing as new.
 type Input struct {
-	ConversationID id.ID `json:"conversationId"`
+	ConversationID id.ID  `json:"conversationId"`
+	AppliedThrough int64  `json:"appliedThrough,omitempty"`
+	AgentVersion   string `json:"agentVersion,omitempty"`
 }
 
+// Through is a hint. The coordinator reads the inbox from applied_through.
 type CommandsAvailable struct {
 	Through int64 `json:"through"`
 }
 
+func WorkflowID(conversation id.ID) string {
+	return "conversation/" + conversation.String()
+}
+
 func signal(ctx context.Context, temporal client.Client, conversation id.ID, through int64) error {
-	workflowID := "conversation/" + conversation.String()
+	workflowID := WorkflowID(conversation)
 	options := client.StartWorkflowOptions{
 		ID: workflowID, TaskQueue: TaskQueue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
