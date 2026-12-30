@@ -35,3 +35,13 @@ go.work.sum
 
 # Local dependency credentials and development state
 /.local/
+
+.idea
+.DS_Store
+.junie
+.yarn
+node_modules
+
+.claude/scheduled_tasks.lock
+.codex/config.local.toml
+.codex/local/*
