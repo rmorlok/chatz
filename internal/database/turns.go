@@ -8,8 +8,10 @@ import (
 	"github.com/rmorlok/chatz/internal/id"
 )
 
-// StartTurn consumes one queued input and claims the conversation slot.
-// False means the workflow must reconcile again before selecting work.
+// StartTurn promotes one pending input into a user message and claims the
+// conversation's only active turn across all branches. True confirms the
+// promotion, even on retry. False without an error means the plan no longer
+// applies and the workflow must reconcile before selecting work again.
 func (c *Conversations) StartTurn(ctx context.Context, plan TurnPlan) (bool, error) {
 	s := plan.Segment
 	if s.TurnID.IsNil() || s.ExpectedHeadID.IsNil() || s.MessageID.ValidatePrefix(id.PrefixMessage) != nil {
@@ -28,6 +30,8 @@ func (c *Conversations) StartTurn(ctx context.Context, plan TurnPlan) (bool, err
 					AND m.parent_id IS NOT DISTINCT FROM $6)`, current.ID, plan.Seq, b.ID, s.TurnID,
 				s.ExpectedHeadID, plan.ParentID).Scan(&admitted)
 		}
+		// A newer command may have withdrawn this input. Let Reconcile
+		// account for it before deciding who gets the slot.
 		if current.CommandSeq != plan.Through {
 			return nil
 		}
@@ -37,6 +41,9 @@ func (c *Conversations) StartTurn(ctx context.Context, plan TurnPlan) (bool, err
 			}
 			return err
 		}
+		// Consume the input only if it is still first in line and the
+		// saved cursor matches the plan. DELETE returns the text directly
+		// to this transaction. A rollback restores the queued input.
 		msg := NewMessage{ID: s.ExpectedHeadID, TurnID: s.TurnID, Role: "user", Disposition: "complete"}
 		var duplicate bool
 		err := tx.QueryRowContext(ctx, `
@@ -85,9 +92,13 @@ func (c *Conversations) StartTurn(ctx context.Context, plan TurnPlan) (bool, err
 	return admitted && err == nil, err
 }
 
-// SettleTurn can release only the matching slot after the model future
-// settles. A new command wins the race and forces another reconciliation.
-// The saved answer takes precedence over a timeout or lost activity reply.
+// SettleTurn records a terminal state and end time, releasing the slot for
+// the next turn. The caller waits for any outstanding Generate activity
+// before asking to settle. A true result also covers a previous successful
+// settlement or a conversation that has already been removed.
+//
+// False without an error leaves the slot unchanged. The workflow must
+// reconcile again before it can decide how to close this turn.
 func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, through int64, failed bool) (bool, error) {
 	var settled bool
 	err := Transaction(ctx, c.db, nil, func(tx DB) error {
@@ -113,10 +124,16 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 				AND state NOT IN ('running', 'stopping'))`,
 				s.ConversationID, s.BranchID, s.TurnID, s.ExpectedHeadID).Scan(&settled)
 		}
+		// Both the latest accepted command and the last applied command
+		// must match the workflow's decision. This closes the race between
+		// the last inbox read and acquiring the conversation lock here.
 		if l.commands != through || l.applied != through || active.Segment.BranchID != s.BranchID ||
 			active.Segment.ExpectedHeadID != s.ExpectedHeadID {
 			return nil
 		}
+		// A committed answer wins even when Temporal reported a timeout.
+		// Without one, distinguish interruption by an access or execution
+		// change from cancellation and from failure of the model step.
 		var state string
 		switch {
 		case active.Saved:
@@ -128,6 +145,7 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 		case failed:
 			state = "failed"
 		default:
+			// Success alone cannot close a running turn without a saved answer.
 			return nil
 		}
 

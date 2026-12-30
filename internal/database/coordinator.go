@@ -8,8 +8,14 @@ import (
 	"github.com/rmorlok/chatz/internal/id"
 )
 
-// CoordinatorState is safe to record in Temporal. Limit the ready queue to
-// its first entry. The rest can always be recovered in command order.
+// CoordinatorState is the snapshot returned to Temporal after processing
+// one page of commands. Through is the last sequence with a recorded
+// disposition. More means another page remains. Suspended blocks new work
+// until access is restored, while Deleted lets the workflow exit after
+// closing any active turn.
+//
+// Active and Next are mutually exclusive. Only the first eligible input
+// crosses into workflow history. The rest stay queued in command order.
 type CoordinatorState struct {
 	Through                  int64
 	More, Suspended, Deleted bool
@@ -17,19 +23,32 @@ type CoordinatorState struct {
 	Active                   *ActiveTurn
 }
 
-// TurnPlan reserves both IDs in an activity result before promotion. ParentID
-// is the branch head before admission. The input becomes the answer's parent.
+// TurnPlan describes the next two links in a branch's message history.
+// ParentID is the current head, possibly empty. StartTurn appends the queued
+// user message (Segment.ExpectedHeadID) to that head. Generate can then
+// append the reserved answer (Segment.MessageID) to the user message.
+//
+// Seq identifies the send to admit. Through includes all commands considered
+// when choosing it, including any later sends or withdrawals.
 type TurnPlan struct {
 	Segment      AssistantSegment
 	ParentID     id.ID `json:",omitempty"`
 	Seq, Through int64
 }
 
+// ActiveTurn identifies the turn occupying the conversation's single slot.
+// Saved means its answer is already the branch head. Stopping means the
+// workflow must stop generation, including when access or the head changed.
+// In either case the slot remains occupied until SettleTurn closes it.
 type ActiveTurn struct {
 	Segment         AssistantSegment
 	Stopping, Saved bool
 }
 
+// coordinatorLock holds the state read under the owner and conversation
+// locks for one transaction. The epochs are version counters that let an
+// activity detect changes to user access or conversation execution rights
+// since its work was authorized.
 type coordinatorLock struct {
 	owner, conversation         id.ID
 	accessEpoch, executionEpoch int64
@@ -37,8 +56,9 @@ type coordinatorLock struct {
 	suspended, deleted          bool
 }
 
-// The workflow only knows the conversation ID. Discover and lock its owner
-// first, then lock the conversation, including tombstones for finalization.
+// lockCoordinator discovers the owner from the conversation ID and locks
+// the owner first, following the same lock order as user requests. Include
+// soft-deleted conversations so the workflow can finish closing a turn.
 func lockCoordinator(ctx context.Context, tx DB, conversation id.ID) (coordinatorLock, error) {
 	l := coordinatorLock{conversation: conversation}
 	err := tx.QueryRowContext(ctx, `
@@ -57,8 +77,10 @@ func lockCoordinator(ctx context.Context, tx DB, conversation id.ID) (coordinato
 	return l, err
 }
 
-// Reconcile reads the durable cursor on every attempt. An acknowledgement
-// lost after COMMIT must neither reapply a page nor lose a queued input.
+// Reconcile applies a page of commands and checks for existing work before
+// proposing a turn. The command effects and cursor commit together. A retry
+// can read the next page or rediscover the same queued input after a lost
+// reply. The input remains withdrawable until StartTurn commits.
 func (c *Conversations) Reconcile(ctx context.Context, conversation id.ID, running *AssistantSegment) (CoordinatorState, error) {
 	var result CoordinatorState
 	err := Transaction(ctx, c.db, nil, func(tx DB) error {
@@ -76,6 +98,8 @@ func (c *Conversations) Reconcile(ctx context.Context, conversation id.ID, runni
 			return err
 		}
 		result.More = result.Through < l.commands
+		// Report an existing turn even when more commands remain or access
+		// has closed. The workflow may need to cancel an in-flight step now.
 		result.Active, err = l.active(ctx, tx, running)
 		if err != nil || result.Active != nil || result.More || l.suspended || l.deleted {
 			return err
@@ -101,6 +125,8 @@ func (c *Conversations) Reconcile(ctx context.Context, conversation id.ID, runni
 	return result, err
 }
 
+// nextInput selects the oldest applied send still in the queue across all
+// branches. StartTurn repeats this selection under lock before admission.
 const nextInput = `
 	SELECT p.command_seq, p.branch_id, p.message_id, b.head_message_id
 	FROM pending_inputs p JOIN conversation_commands cmd USING (conversation_id, command_seq)
@@ -108,8 +134,9 @@ const nextInput = `
 	WHERE p.conversation_id = $1 AND p.disposition = 'queued' AND cmd.disposition = 'queued'
 	ORDER BY p.command_seq LIMIT 1`
 
-// Restore an open turn from its promoted input and any saved answer. An
-// in-flight activity keeps its original epochs and message reservation.
+// active recovers an open turn from its input and the current branch head.
+// Only a complete assistant message directly answering that input in this
+// turn counts as saved. An unrelated head change invalidates generation.
 func (l coordinatorLock) active(ctx context.Context, tx DB, running *AssistantSegment) (*ActiveTurn, error) {
 	var turn, branch, input, head id.ID
 	var stopping, saved bool
@@ -131,13 +158,16 @@ func (l coordinatorLock) active(ctx context.Context, tx DB, running *AssistantSe
 		BranchID: branch, ExpectedHeadID: input, TurnID: turn,
 		OwnerAccessEpoch: l.accessEpoch, ExecutionEpoch: l.executionEpoch}}
 	if running != nil && running.TurnID == turn {
+		// Compare current authorization with the original reservation.
+		// Reading newer epochs must never reauthorize an old model step.
 		stopping = stopping || running.TurnScope != s.TurnScope
 		s.MessageID = running.MessageID
 	}
 	if saved {
 		s.MessageID = head
 	} else if s.MessageID.IsNil() {
-		// A replacement workflow has no previous run's activity result.
+		// A replacement run has neither a saved answer nor the original
+		// reservation. It can reserve a new answer for the same input.
 		s.MessageID = id.New(id.PrefixMessage)
 	}
 	stopping = stopping || l.suspended || l.deleted || (!saved && head != input)

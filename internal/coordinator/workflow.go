@@ -1,4 +1,7 @@
 // Package coordinator runs one long-lived Temporal workflow per conversation.
+// The workflow decides what to do next. Activities read and write the chat,
+// allocate IDs and run the agent. Temporal records their results so replay
+// can reconstruct the same decisions without repeating completed activities.
 package coordinator
 
 import (
@@ -14,20 +17,28 @@ import (
 
 const stubVersion = "stub.v1"
 
-// A step owns the slot until its future finishes and the turn settles.
-// Keep the original reservation and epochs even during cancellation.
+// modelStep tracks one Generate activity, including all of its retries.
+// A segment is the single assistant message those attempts are trying to
+// produce. Its reservation identifies the message, its parent and the turn.
+// The future is Temporal's handle to the eventual activity result.
 type modelStep struct {
 	segment database.AssistantSegment
 	future  workflow.Future
 	cancel  workflow.CancelFunc
 }
 
+// generate starts a model step and immediately returns control to the loop.
+// A child context lets us cancel just this step while the workflow keeps
+// processing commands and can still close the turn.
 func generate(
 	ctx workflow.Context,
 	s database.AssistantSegment,
 	version string,
 ) *modelStep {
 	ctx, cancel := workflow.WithCancel(ctx)
+	// Each attempt has its own deadline. The overall deadline also covers
+	// queueing and retry delays. WaitForCancellation keeps the future pending
+	// until Temporal reports an outcome, even after we request cancellation.
 	ctx = workflow.WithActivityOptions(
 		ctx,
 		workflow.ActivityOptions{
@@ -56,20 +67,41 @@ func generate(
 	}
 }
 
-// Conversation treats every signal as a hint, including late or repeated
-// ones. Only the database decides the order and effects of commands.
+// Conversation coordinates every branch of a chat from the first send
+// through deletion. The API records sends and withdrawals as numbered
+// commands in the conversation's inbox. The relay signals this workflow
+// to check that inbox.
+//
+// A turn begins when a queued input becomes a user message in the transcript.
+// The conversation has one execution slot shared by all branches. A running
+// or stopping turn holds that slot until its final state is recorded.
+//
+// On the usual path, Reconcile selects the oldest queued input, Start opens
+// its turn, Generate saves an assistant message, and Settle closes the turn.
+// The stub currently produces one assistant message per turn.
+//
+// One turn can span several passes through the loop. A signal can wake us
+// while Generate is running. We reconcile again before deciding whether to
+// wait, cancel the step, or settle the turn.
 func Conversation(ctx workflow.Context, in relay.Input) error {
 	info := workflow.GetInfo(ctx)
 
+	// The relay uses the same workflow ID for every wake-up, regardless of
+	// which branch received the command. Reject a mismatched start request.
 	if in.ConversationID.ValidatePrefix(id.PrefixConversation) != nil ||
 		info.WorkflowExecution.ID != relay.WorkflowID(in.ConversationID) {
 		return temporal.NewNonRetryableApplicationError("invalid conversation workflow", "InvalidConversation", nil)
 	}
 
+	// The first start supplies only a conversation ID. Continue-As-New
+	// carries the chosen agent version forward to the next run.
 	if in.AgentVersion == "" {
 		in.AgentVersion = stubVersion
 	}
 
+	// Reconcile, Start and Settle make short, ordered database changes.
+	// Wait for each decision and retry transient storage errors with backoff.
+	// Generate has a separate retry budget and runs while we listen for signals.
 	control := workflow.WithActivityOptions(
 		ctx,
 		workflow.ActivityOptions{
@@ -86,12 +118,17 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 
 	var step *modelStep
 	for {
+		// A signal means the inbox may have changed. Several signals can
+		// refer to the same commands or arrive out of order. Coalesce them
+		// into one read, even on entry when we may have no signal at all.
 		drain(wake)
 
 		req := reconcileRequest{
 			Input: in,
 		}
 		if step != nil {
+			// Let Reconcile compare the original reservation and access
+			// versions with the current turn while the step is in flight.
 			req.Running = &step.segment
 		}
 
@@ -104,9 +141,15 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 			return err
 		}
 
+		// Through is a checkpoint in command order. If it is 7, the store
+		// has processed commands 1 through 7. Any of those sends may still
+		// be queued and withdrawable until Start admits it.
 		in.AppliedThrough = state.Through
 
 		if step != nil {
+			// Handle the existing step before considering new work. Even if
+			// it finishes here, the snapshot above predates settlement.
+			// Read the inbox again before choosing the next turn.
 			finished, err := step.advance(control, wake, state)
 			if err != nil {
 				return err
@@ -121,10 +164,13 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 
 		switch {
 		case state.More:
+			// Reconcile processes a bounded page. A later page may contain
+			// a withdrawal, so catch up before admitting a queued input.
 			continue
 		case state.Active != nil:
-			// On recovery a committed answer may already exist even if
-			// the original generation never returned a result.
+			// A new run can find an open turn without a local future. If
+			// the answer was saved or work must stop, only settlement remains.
+			// Otherwise resume generation for the already admitted input.
 			active := state.Active
 			if active.Saved || active.Stopping {
 				if _, err := settle(
@@ -135,12 +181,16 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 				); err != nil {
 					return err
 				}
+				// Either the turn closed or the snapshot changed. In both
+				// cases Reconcile tells us what is still open.
 				continue
 			}
 			step = generate(ctx, active.Segment, in.AgentVersion)
 		case state.Deleted || workflow.GetInfo(ctx).GetContinueAsNewSuggested():
-			// No outstanding futures. Check for signals received during
-			// reconciliation immediately before closing or rolling over.
+			// No turn or activity is outstanding. Check for signals received
+			// during Reconcile one last time before returning. Deletion ends
+			// the workflow. Continue-As-New keeps the workflow ID but starts
+			// a fresh history and recovers queued inputs on entry.
 			if drain(wake) {
 				continue
 			}
@@ -149,11 +199,15 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 			}
 			return workflow.NewContinueAsNewError(ctx, relay.WorkflowName, in)
 		case state.Next == nil:
+			// An idle or suspended chat needs no polling timer. A signal
+			// buffered since Reconcile also satisfies this wait.
 			if err := workflow.Await(ctx, func() bool { return wake.Len() > 0 }); err != nil {
 				return err
 			}
 			continue
 		default:
+			// Next is a proposal. Start rechecks it under lock because a
+			// command, branch update or access change can race this decision.
 			var started bool
 			if err := workflow.ExecuteActivity(
 				control,
@@ -170,12 +224,14 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 			step = generate(ctx, state.Next.Segment, in.AgentVersion)
 		}
 
+		// Both a freshly admitted turn and a recovered turn arrive here.
 		step.wait(ctx, wake)
 	}
 }
 
-// Advance returns true only when the slot can be released. Keep a finished
-// future across a command race so a stale watermark never causes regeneration.
+// advance reports whether the loop can forget this step. A ready future
+// means Temporal has an activity result. The turn can still be open in
+// PostgreSQL, so keep the result until settlement or loss of the slot.
 func (step *modelStep) advance(
 	ctx workflow.Context,
 	wake workflow.ReceiveChannel,
@@ -183,6 +239,8 @@ func (step *modelStep) advance(
 ) (bool, error) {
 	current := state.Active != nil && state.Active.Segment.TurnID == step.segment.TurnID
 	if !current || state.Active.Stopping || state.Suspended || state.Deleted {
+		// Request cancellation promptly, even if more commands remain.
+		// The request itself does not release the conversation's slot.
 		step.cancel()
 	}
 
@@ -191,20 +249,34 @@ func (step *modelStep) advance(
 	}
 
 	if !step.future.IsReady() {
+		// Calling Get here would prevent the loop from handling the next
+		// command until generation finished. Wake on either event instead.
 		step.wait(ctx, wake)
 		return false, nil
 	}
 
+	// Get can now return immediately. Remember the outcome and release
+	// the child context. Settle checks for an answer that may have been
+	// saved before Temporal reported a timeout.
 	failed := step.future.Get(ctx, nil) != nil
 	step.cancel()
 
 	if !current {
+		// A late result must never close a different turn.
 		return true, nil
 	}
 
 	return settle(ctx, step.segment, state.Through, failed)
 }
 
+// settle asks PostgreSQL to record the turn's final outcome and free its
+// slot. A settled turn may be complete, cancelled, interrupted or failed.
+// A retry can also confirm that the turn already closed.
+//
+// For example, if we reconciled through command 7 and command 8 arrived
+// before settlement, Settle returns false. The loop keeps the finished
+// future, processes command 8 and retries settlement without running the
+// model again.
 func settle(
 	ctx workflow.Context,
 	segment database.AssistantSegment,
@@ -223,6 +295,8 @@ func settle(
 	return settled, err
 }
 
+// drain consumes all buffered wake-ups without blocking. Its result tells
+// the loop whether a decision to exit needs another inbox check.
 func drain(wake workflow.ReceiveChannel) bool {
 	drained := false
 	for wake.ReceiveAsync(nil) {
@@ -231,6 +305,9 @@ func drain(wake workflow.ReceiveChannel) bool {
 	return drained
 }
 
+// wait yields until a signal arrives or Generate finishes. If both are
+// ready, the order in which the selector wakes us does not decide the
+// outcome. The next pass reads the inbox and checks the same future.
 func (step *modelStep) wait(ctx workflow.Context, wake workflow.ReceiveChannel) {
 	sel := workflow.NewSelector(ctx)
 	sel.AddReceive(wake, func(ch workflow.ReceiveChannel, _ bool) { ch.Receive(ctx, nil) })

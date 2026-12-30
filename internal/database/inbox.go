@@ -11,10 +11,14 @@ import (
 
 const commandPageSize = 32
 
-// applyCommands runs under the conversation lock with the saved counters.
-// Sends and withdrawals already changed the queue at acceptance, so one
-// statement can classify the entire prefix without reading prompts into Go.
-// Admission separately consumes queued inputs in command sequence order.
+// applyCommands records the outcome of the next consecutive page under the
+// conversation lock and returns its last sequence. The API already changed
+// the queue when it accepted each send or withdrawal. Check those effects
+// against the receipts without reading prompts into the workflow.
+//
+// A malformed command gets a recorded rejection so later commands can
+// proceed. A missing sequence leaves us unable to account for the whole
+// page, so the caller rolls back and leaves the cursor unchanged.
 func applyCommands(ctx context.Context, tx DB, conversation id.ID, appliedThrough, commandSeq int64, now time.Time) (int64, error) {
 	if appliedThrough == commandSeq {
 		return appliedThrough, nil
