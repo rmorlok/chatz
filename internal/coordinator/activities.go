@@ -24,22 +24,53 @@ const (
 
 // NewWorker returns the poller and a channel closed on fatal polling failure.
 // The caller must still call Stop to wait for SDK cleanup.
-func NewWorker(c client.Client, store *database.Conversations) (worker.Worker, <-chan struct{}) {
+func NewWorker(
+	c client.Client,
+	store *database.Conversations,
+) (worker.Worker, <-chan struct{}) {
 	return newWorker(c, store, relay.TaskQueue)
 }
 
-func newWorker(c client.Client, store *database.Conversations, queue string) (worker.Worker, <-chan struct{}) {
+func newWorker(
+	c client.Client,
+	store *database.Conversations,
+	queue string,
+) (worker.Worker, <-chan struct{}) {
 	failed := make(chan struct{})
-	w := worker.New(c, queue, worker.Options{
-		// The SDK invokes this once, possibly after shutdown has begun.
-		OnFatalError: func(error) { close(failed) },
-	})
-	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: relay.WorkflowName})
-	a := &activities{store: store}
-	w.RegisterActivityWithOptions(a.Reconcile, activity.RegisterOptions{Name: reconcileName})
-	w.RegisterActivityWithOptions(a.Start, activity.RegisterOptions{Name: startName})
-	w.RegisterActivityWithOptions(a.Generate, activity.RegisterOptions{Name: generateName})
-	w.RegisterActivityWithOptions(a.Settle, activity.RegisterOptions{Name: settleName})
+	w := worker.New(
+		c,
+		queue,
+		worker.Options{
+			// The SDK invokes this once, possibly after shutdown has begun.
+			OnFatalError: func(error) { close(failed) },
+		},
+	)
+
+	w.RegisterWorkflowWithOptions(
+		Conversation,
+		workflow.RegisterOptions{Name: relay.WorkflowName},
+	)
+
+	a := &activities{
+		store: store,
+	}
+	w.RegisterActivityWithOptions(
+		a.Reconcile,
+		activity.RegisterOptions{Name: reconcileName},
+	)
+	w.RegisterActivityWithOptions(
+		a.Start,
+		activity.RegisterOptions{Name: startName},
+	)
+	w.RegisterActivityWithOptions(
+		a.Generate,
+		activity.RegisterOptions{Name: generateName},
+	)
+	w.RegisterActivityWithOptions(
+		a.Settle,
+		activity.RegisterOptions{Name: settleName},
+	)
+
 	return w, failed
 }
 
@@ -69,14 +100,19 @@ type generateRequest struct {
 
 // Generate exercises the answer reservation and commit path without calling
 // a provider. The answer and all preview data stay inside this activity.
-func (a *activities) Generate(ctx context.Context, req generateRequest) error {
+func (a *activities) Generate(
+	ctx context.Context,
+	req generateRequest,
+) error {
 	if req.AgentVersion != stubVersion {
 		return temporal.NewNonRetryableApplicationError("unsupported agent version", "UnsupportedAgent", nil)
 	}
+
 	saved, err := a.store.AssistantSaved(ctx, req.Segment)
 	if err != nil || saved {
 		return activityError(err)
 	}
+
 	g := answer.Start(ctx, nil, req.Segment)
 	g.Append(ctx, "This is a stub response.")
 	return activityError(g.Save(ctx, a.store))
@@ -101,9 +137,12 @@ func activityError(err error) error {
 		return nil
 	case errors.Is(err, context.Canceled):
 		return temporal.NewCanceledError()
-	case errors.Is(err, database.ErrAccessDenied), errors.Is(err, database.ErrArchived),
-		errors.Is(err, database.ErrStaleTurn), errors.Is(err, database.ErrConversationNotFound),
-		errors.Is(err, database.ErrConversationConflict), errors.Is(err, database.ErrInvalidConversation):
+	case errors.Is(err, database.ErrAccessDenied),
+		errors.Is(err, database.ErrArchived),
+		errors.Is(err, database.ErrStaleTurn),
+		errors.Is(err, database.ErrConversationNotFound),
+		errors.Is(err, database.ErrConversationConflict),
+		errors.Is(err, database.ErrInvalidConversation):
 		return temporal.NewNonRetryableApplicationError("conversation state changed", "ConversationChanged", nil)
 	default:
 		return temporal.NewApplicationError("conversation storage unavailable", "StorageUnavailable")

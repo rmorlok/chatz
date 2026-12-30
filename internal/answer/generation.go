@@ -24,13 +24,29 @@ type Generation struct {
 
 // Start opens a fresh text span. Call Conversations.AssistantSaved before
 // repeating model work. The coordinator owns the surrounding run lifecycle.
-func Start(ctx context.Context, sink preview.Publisher, s database.AssistantSegment) *Generation {
+func Start(
+	ctx context.Context,
+	sink preview.Publisher,
+	s database.AssistantSegment,
+) *Generation {
 	live := preview.Segment{
-		Scope:    preview.Scope{ConversationID: s.ConversationID, BranchID: s.BranchID, TurnID: s.TurnID},
-		ParentID: s.ExpectedHeadID, MessageID: s.MessageID, GenerationID: id.New(id.PrefixResponse),
+		Scope: preview.Scope{
+			ConversationID: s.ConversationID,
+			BranchID:       s.BranchID,
+			TurnID:         s.TurnID,
+		},
+		ParentID:     s.ExpectedHeadID,
+		MessageID:    s.MessageID,
+		GenerationID: id.New(id.PrefixResponse),
 	}
-	g := &Generation{segment: s, live: live, sink: sink}
+
+	g := &Generation{
+		segment: s,
+		live:    live,
+		sink:    sink,
+	}
 	g.publish(ctx, live.Start())
+
 	return g
 }
 
@@ -48,10 +64,13 @@ func (g *Generation) Append(ctx context.Context, delta string) {
 	if g.saved || delta == "" {
 		return
 	}
+
 	g.text.WriteString(delta)
+
 	if g.sink == nil {
 		return
 	}
+
 	if g.resetAt.IsZero() {
 		g.publish(ctx, g.live.Content(delta, g.text.String()))
 	} else if !time.Now().Before(g.resetAt) {
@@ -67,21 +86,27 @@ func (g *Generation) Save(ctx context.Context, store *database.Conversations) er
 	if g.saved {
 		return nil
 	}
+
 	inserted, err := store.SaveAssistant(ctx, g.segment, g.text.String())
 	if err != nil {
 		return err
 	}
+
 	g.saved = true
+
 	if inserted && g.sink != nil {
 		// The answer may finish during backoff. Repair the span before
 		// closing it, or fall back to a refresh of the committed answer.
 		if !g.resetAt.IsZero() {
 			g.publish(ctx, g.live.Reset(g.text.String()))
 		}
+
 		if g.resetAt.IsZero() {
 			preview.Notify(ctx, g.sink, g.live.End())
 		}
 	}
+
 	preview.Notify(ctx, g.sink, g.live.Refresh())
+
 	return nil
 }
