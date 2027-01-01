@@ -32,8 +32,11 @@ func Notify(ctx context.Context, p Publisher, u Update) bool {
 type Update struct {
 	ConversationID id.ID  `json:"-"`
 	Draft          *Draft `json:"-"`
-	Name           string `json:"event"`
-	Data           Frame  `json:"data"`
+	// AttemptOrder sorts competing starts and resets for the same turn.
+	// The worker combines the schedule time with the attempt number.
+	AttemptOrder string `json:"-"`
+	Name         string `json:"event"`
+	Data         Frame  `json:"data"`
 }
 
 type Frame struct {

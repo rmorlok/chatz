@@ -29,6 +29,8 @@ type roleClients struct {
 	monitor  sync.WaitGroup
 }
 
+// openClients allocates the configured clients for one role. Redis
+// connectivity is optional and monitored throughout the role's lifetime.
 func openClients(ctx context.Context, role config.Role, cfg config.Settings, logger *slog.Logger) (*roleClients, error) {
 	c := &roleClients{}
 	if s := cfg.Storage; s != nil {
@@ -39,11 +41,15 @@ func openClients(ctx context.Context, role config.Role, cfg config.Settings, log
 		c.objects = store
 	}
 	if r := cfg.Redis; r != nil {
+		// A preview's deadline covers pool acquisition and socket I/O. Use
+		// one dial attempt and disable command retries because an append
+		// can succeed even when its acknowledgement is lost.
 		c.redis = redis.NewClient(&redis.Options{
 			Addr: string(r.Address), Password: string(r.Password), ClientName: "chatz-" + string(role),
 			ContextTimeoutEnabled: true, DialTimeout: time.Second, DialerRetries: 1, MaxRetries: -1,
 		})
 		if cfg.Telemetry != nil && cfg.Telemetry.Exporter.Endpoint != "" {
+			// Command arguments can include draft and message text.
 			if redisotel.InstrumentTracing(c.redis, redisotel.WithDBStatement(false)) != nil ||
 				redisotel.InstrumentMetrics(c.redis) != nil {
 				c.close()

@@ -2,9 +2,10 @@
 
 The [version 1 fixtures](../internal/preview/testdata/events-v1.json) cover a
 successful turn, a cancellation and a failure. Each example is a separate
-stream. The [Temporal activity](agent.md#running-a-model-step) implements
-the producer side. The [Redis transport](https://github.com/rmorlok/chatz/issues/20)
-and browser attachment are separate implementation steps.
+stream. The [Temporal activity](agent.md#running-a-model-step) uses the
+[Redis transport](../internal/preview/redispreview) when Redis is configured.
+The [authorized browser endpoint](https://github.com/rmorlok/chatz/issues/21)
+is a separate step.
 
 ## Producing an answer
 
@@ -32,12 +33,53 @@ The next attempt opens a new span. Only settlement emits the terminal
 run event, based on the committed turn state. Live updates are optional
 and may be missed or repeated.
 
+## Redis storage
+
+The worker publishes directly through its existing Redis pool. Each
+conversation uses one bounded stream. Each running turn can also have
+one draft. The braces keep the keys together in a Redis Cluster slot.
+
+| Key | Contents | Limit |
+| --- | --- | --- |
+| `chatz:events:{cnv_…}` | AG-UI and Chatz frames with Redis-assigned IDs | 512 entries, 128 KiB per encoded frame, expires after 10 idle minutes |
+| `chatz:draft:{cnv_…}:trn_…` | Branch, parent, message, generation, text and corresponding cursor | 64 KiB of text, expires after two minutes without a text update |
+
+The [publish script](../internal/preview/redispreview/publish.lua) checks
+the generation, appends the frame and uses the returned ID for the draft
+in one Redis call. Temporal's schedule time and attempt number let a retry
+supersede an older worker even when the old provider opens its stream late.
+Routing metadata stays internal. If both keys disappear, Redis loses that
+ordering information too. The saved answer always wins on refresh.
+
+Each delta requires the expected generation and prefix length. After a
+missed start, lost draft or uncertain write, the worker sends a full reset
+before continuing with deltas. A segment end or refresh can remove only
+its own generation. A terminal run hint also hides an unfinished preview.
+Readers never extend expiry. The Redis transport has no database or
+workflow client. The API separately checks access and reloads saved
+state on reconnect.
+
 ## Consuming updates
 
-Implement [`preview.Publisher`](../internal/preview/preview.go) to receive
-updates. Route by `ConversationID`. Use `Name` as the SSE event name and
-serialize `Data` as the frame body. The transport assigns the cursor. The
-routing ID and internal `Draft` are excluded from the wire fixture.
+The caller owns authorization. After loading the saved conversation, call
+`Store.Snapshot` for the selected branch and running turn. Overlay the draft
+only if its parent matches the saved head and its message is still absent.
+The snapshot cursor includes later status changes and can differ from the
+draft cursor. An empty stream starts at `0-0`. If the draft disappeared
+while its stream still references it, the cursor is empty. Show the saved
+view and wait for the next periodic snapshot before reattaching.
+
+Call `Store.Read` with the conversation ID and the last delivered cursor.
+Each viewer gets up to 32 subsequent frames. A zero wait polls once.
+A positive wait uses `XREAD` for up to two seconds and checks the retained
+suffix again after waking. Each replay check and snapshot has a 250 ms
+deadline. A quiet interval yields an empty batch. On `Batch.Reset`, discard
+the provisional view and fetch a new authorized snapshot. Treat Redis
+errors as a temporary loss of previews. Neither a cursor nor a read
+advances the durable read marker.
+
+Use `Event.Cursor` as the SSE ID, `Name` as the event name and `Data` as
+the frame body. The routing ID, attempt order and draft stay off the wire.
 
 | Field | Meaning |
 | --- | --- |
@@ -67,3 +109,22 @@ preview and reset the local text span before consuming replacement deltas.
 Only clear a draft when its generation matches the end or segment refresh.
 After a gap, use the [snapshot and reconnect rules](design/02-conversations.md#best-effort-reconnect).
 Saved messages always take precedence.
+
+## Testing
+
+The Go CI job runs the integration tests against Redis 7.4.7. With the
+local Compose stack running, run the following in Bash. Set the
+[test PostgreSQL variables](database.md#testing) as well to include the
+lost completion test in `internal/answer`.
+
+```sh
+(
+  source .local/stack/chatz.env
+  export CHATZ_TEST_REDIS_ADDRESS="${CHATZ_REDIS_ADDRESS:-127.0.0.1:16379}"
+  export CHATZ_TEST_REDIS_PASSWORD="$CHATZ_REDIS_PASSWORD"
+  go test -race -count=1 ./internal/preview/... ./internal/answer
+)
+```
+
+Each test uses fresh conversation IDs. The lost acknowledgement test
+drops one reply on its own connection and leaves other clients running.

@@ -24,14 +24,18 @@ const (
 )
 
 // NewWorker returns the poller and a channel closed on fatal polling failure.
+// A nil publisher disables live updates without affecting saved answers.
 // The caller must still call Stop to wait for SDK cleanup.
 func NewWorker(
 	c client.Client,
 	store *database.Conversations,
+	publisher preview.Publisher,
 ) (worker.Worker, <-chan struct{}) {
-	// The demo works without credentials. Previews remain optional until
-	// the Redis transport is configured.
-	return newWorker(c, relay.TaskQueue, &activities{store: store, model: agent.NewScripted()})
+	return newWorker(c, relay.TaskQueue, &activities{
+		store:     store,
+		model:     agent.NewScripted(),
+		publisher: publisher,
+	})
 }
 
 // newWorker registers the conversation loop and the four activities it

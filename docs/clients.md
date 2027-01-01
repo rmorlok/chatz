@@ -41,8 +41,8 @@ background checks and releases the clients.
   `{"status":"ready","redis":"connected"}` automatically. Inspect the API on
   `127.0.0.1:8091` and the worker on `127.0.0.1:8092`. State changes are logged
   without credentials. A configured telemetry endpoint enables redisotel hooks
-  using the process providers, with raw command statements disabled. Exporter
-  setup and the PostgreSQL fallback for event delivery are later work.
+  using the process providers, with raw command statements disabled to keep
+  draft text out of traces. Exporter setup is later work.
 - **Temporal.** Only the worker opens a Temporal connection. It checks the
   configured namespace before serving traffic. Provision the namespace before
   starting the worker. An unreachable service or missing namespace fails worker
@@ -81,8 +81,10 @@ The coordinator checks the inbox on entry and after each wake-up or model
 completion. It waits for signals while idle. One turn can run across all
 branches at a time. Other conversations can progress independently. The
 [text agent](agent.md) streams a scripted answer in a cancellable activity.
-The worker runs without provider credentials or a Redis preview publisher.
-Reload the conversation to see committed messages.
+With Redis configured, the worker publishes [live previews](previews.md)
+using its own Redis pool. Each update has a 100 ms deadline. If Redis is
+unconfigured or unavailable, the activity still buffers the answer and
+saves it on completion. Reload the conversation to see committed messages.
 
 When upgrading from the stub worker, stop the old pollers before starting
 the new ones. Both builds listen to the same task queue. The new worker
