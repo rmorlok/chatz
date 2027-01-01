@@ -53,9 +53,9 @@ func TestStreamAdmittedTurn(t *testing.T) {
 
 	// The failed turn left its oversized question in the transcript. A new,
 	// shorter question must still be answerable without starting another chat.
-	settled, err := store.SettleTurn(ctx, large.Segment, large.Through, true)
+	settled, err := store.SettleTurn(ctx, large.Segment, large.Through, "input_too_large")
 	require.NoError(t, err)
-	require.True(t, settled)
+	require.Equal(t, database.Settlement{Closed: true, State: "failed"}, settled)
 	scope := admit("normal", "Hello", large.Segment.ExpectedHeadID).Segment.TurnScope
 	resp, err := d.Stream(ctx, store, scope, model)
 	require.NoError(t, err)

@@ -50,6 +50,8 @@ func Start(
 	return g
 }
 
+// publish arms a short backoff after a missed update. The next successful
+// replacement restores a known prefix for subsequent deltas.
 func (g *Generation) publish(ctx context.Context, u preview.Update) {
 	if preview.Notify(ctx, g.sink, u) {
 		g.resetAt = time.Time{}
@@ -78,6 +80,13 @@ func (g *Generation) Append(ctx context.Context, delta string) {
 		// preview instead of guessing which suffix they are missing.
 		g.publish(ctx, g.live.Reset(g.text.String()))
 	}
+}
+
+// Discard asks the transport to clear only this failed generation. A
+// refresh can be lost on cancellation, so a new generation must always
+// replace the old preview even when no refresh arrived.
+func (g *Generation) Discard(ctx context.Context) {
+	preview.Notify(ctx, g.sink, g.live.Refresh())
 }
 
 // Save closes the segment only after the commit is confirmed. A competing

@@ -92,19 +92,26 @@ func (c *Conversations) StartTurn(ctx context.Context, plan TurnPlan) (bool, err
 	return admitted && err == nil, err
 }
 
-// SettleTurn records a terminal state and end time, releasing the slot for
-// the next turn. The caller waits for any outstanding Generate activity
-// before asking to settle. A true result also covers a previous successful
-// settlement or a conversation that has already been removed.
-//
-// False without an error leaves the slot unchanged. The workflow must
-// reconcile again before it can decide how to close this turn.
-func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, through int64, failed bool) (bool, error) {
-	var settled bool
+// Settlement tells the workflow whether it can move past this turn and
+// whether this call recorded a new terminal state.
+type Settlement struct {
+	// Closed also covers a previously settled turn or a removed conversation.
+	Closed bool
+	// State is empty unless this call changed the turn to complete, cancelled,
+	// interrupted or failed. Retries must not announce a second transition.
+	State string
+}
+
+// SettleTurn releases the slot for the next turn once Generate has finished.
+// Pass an empty failure on success or a safe failure code on error. Only a
+// failed turn stores the code. If Closed is false without an error, the
+// workflow must reconcile again before deciding how to close this turn.
+func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, through int64, failure string) (Settlement, error) {
+	var result Settlement
 	err := Transaction(ctx, c.db, nil, func(tx DB) error {
 		l, err := lockCoordinator(ctx, tx, s.ConversationID)
 		if errors.Is(err, sql.ErrNoRows) {
-			settled = true
+			result.Closed = true
 			return nil
 		}
 		if err != nil {
@@ -122,7 +129,7 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 			return tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM turns
 				WHERE conversation_id = $1 AND branch_id = $2 AND id = $3 AND input_head_id = $4
 				AND state NOT IN ('running', 'stopping'))`,
-				s.ConversationID, s.BranchID, s.TurnID, s.ExpectedHeadID).Scan(&settled)
+				s.ConversationID, s.BranchID, s.TurnID, s.ExpectedHeadID).Scan(&result.Closed)
 		}
 		// Both the latest accepted command and the last applied command
 		// must match the workflow's decision. This closes the race between
@@ -135,6 +142,7 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 		// Without one, distinguish interruption by an access or execution
 		// change from cancellation and from failure of the model step.
 		var state string
+		var reason *string
 		switch {
 		case active.Saved:
 			state = "complete"
@@ -142,16 +150,21 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 			state = "interrupted"
 		case active.Stopping:
 			state = "cancelled"
-		case failed:
+		case failure != "":
 			state = "failed"
+			reason = &failure
 		default:
 			// Success alone cannot close a running turn without a saved answer.
 			return nil
 		}
 
 		now := c.timestamp()
-		_, err = tx.ExecContext(ctx, `UPDATE turns SET state = $2, ended_at = $3, updated_at = $3
-			WHERE id = $1 AND state IN ('running', 'stopping')`, s.TurnID, state, now)
+		err = tx.QueryRowContext(ctx, `UPDATE turns SET state = $2, ended_at = $3, updated_at = $3, reason = $4
+			WHERE id = $1 AND state IN ('running', 'stopping') RETURNING state`,
+			s.TurnID, state, now, reason).Scan(&result.State)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -163,8 +176,11 @@ func (c *Conversations) SettleTurn(ctx context.Context, s AssistantSegment, thro
 			)
 			UPDATE branches SET last_event_seq = changed.event_seq, updated_at = $3
 			FROM changed WHERE conversation_id = $1 AND id = $2`, s.ConversationID, s.BranchID, now)
-		settled = err == nil
+		result.Closed = err == nil
 		return err
 	})
-	return settled && err == nil, err
+	if err != nil {
+		return Settlement{}, err
+	}
+	return result, nil
 }

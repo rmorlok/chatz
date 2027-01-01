@@ -2,14 +2,32 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"iter"
+	"time"
 
 	"github.com/rmorlok/chatz/internal/database"
 )
 
+// ErrInvalidCredentials and ErrUnsupportedModel mark configuration errors
+// that retrying the same request cannot fix. Adapters may wrap these at
+// setup or during streaming. Raw diagnostics stay inside the worker.
+var (
+	ErrInvalidCredentials = errors.New("invalid model credentials")
+	ErrUnsupportedModel   = errors.New("unsupported model")
+)
+
+// RetryHint lets an adapter pass along a provider's requested delay on a
+// transient error. Nonpositive delays leave the default backoff in place.
+type RetryHint interface {
+	error
+	RetryAfter() time.Duration
+}
+
 // Model performs one stateless round. Implementations must disable provider
 // storage, conversation reuse and all tools. Return setup errors directly.
-// The caller owns the context for the lifetime of the stream.
+// The caller owns the context for the lifetime of the stream. Observe
+// cancellation during setup and iteration and close resources on return.
 type Model interface {
 	Stream(context.Context, Request) (Stream, error)
 }

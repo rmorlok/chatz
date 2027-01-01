@@ -2,9 +2,8 @@
 
 The [agent package](../internal/agent) prepares one model call for a running
 turn. It has no tools, credentials, connector metadata or provider conversation
-ID. The [Temporal coordinator](clients.md#command-delivery) still uses its
-fixed stub. Issue [#19](https://github.com/rmorlok/chatz/issues/19) connects
-the activity to this stream. The [live Fantasy adapter](https://github.com/rmorlok/chatz/issues/29)
+ID. The [Temporal coordinator](clients.md#command-delivery) runs the
+scripted model by default. The [live Fantasy adapter](https://github.com/rmorlok/chatz/issues/29)
 will implement the same `Model` interface.
 
 ## Pinning a task
@@ -17,7 +16,38 @@ will implement the same `Model` interface.
    and advance the default separately.
 3. If the agent or prompt is missing, suspend the task with
    `agent.ErrVersionUnavailable`. Restore the missing definition before
-   resuming. A retry must never silently change instructions.
+   resuming. The workflow waits for a signal, rechecks the open turn and
+   retries with the original reservation and pin.
+
+## Running a model step
+
+Reconcile records the selected version with the turn proposal. After
+admission, [Generate](../internal/coordinator/generate.go) checks for
+a saved answer, resolves the version and builds the request. Each attempt
+has its own [preview](previews.md) and response buffer. Only a successful
+stream is eligible for the final save. A brief database outage gets one
+more save attempt after a second while the text is still in memory.
+
+The activity sends an empty heartbeat immediately and once per second,
+including while the provider is opening the stream. A stopping turn
+cancels the provider context. The conversation keeps its execution slot
+until the activity finishes or times out and the workflow settles the
+turn. The [Stop API](https://github.com/rmorlok/chatz/issues/25) is a
+separate step.
+
+Temporal allows three attempts with a five-second heartbeat timeout,
+two minutes per attempt and five minutes overall including queueing.
+Transient failures back off for one second and then two. A positive
+`agent.RetryHint` overrides the next delay within the overall deadline.
+Invalid credentials, unsupported models, oversized input and empty
+answers end the step immediately. A failed turn stores only a safe
+reason code. No provider diagnostics or generated text enter history.
+
+A lost worker can cost another model call. Temporal retries keep the
+reserved message ID and start a new preview generation. If the first
+worker already committed, the retry returns that message ID without
+calling the model. Settlement checks the saved answer again so a lost
+acknowledgement on the final attempt cannot turn success into failure.
 
 ## Building a request
 

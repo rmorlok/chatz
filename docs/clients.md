@@ -80,10 +80,14 @@ input. The relay logs a delivery failure and retries from the
 The coordinator checks the inbox on entry and after each wake-up or model
 completion. It waits for signals while idle. One turn can run across all
 branches at a time. Other conversations can progress independently. The
-current `stub.v1` activity saves a fixed response without provider credentials
-or live previews. Reload the conversation to see committed messages.
-The [text agent guide](agent.md) describes how to exercise the versioned
-prompt and scripted stream independently of the worker.
+[text agent](agent.md) streams a scripted answer in a cancellable activity.
+The worker runs without provider credentials or a Redis preview publisher.
+Reload the conversation to see committed messages.
+
+When upgrading from the stub worker, stop the old pollers before starting
+the new ones. Both builds listen to the same task queue. The new worker
+can finish an outstanding `stub.v1` step, but the old worker rejects a
+step pinned to the new assistant.
 
 When Temporal suggests Continue-As-New, the coordinator finishes the active
 turn and checks for late signals. The next run receives the conversation ID,
@@ -118,8 +122,9 @@ The [PostgreSQL test setup](database.md#testing) also exercises two relays
 with a Temporal test double to simulate outages, reordered signals, lost
 replies and a worker crash.
 
-To exercise the coordinator and replay completed histories, set
+To test cancellation before the first token, heartbeat timeout after
+a lost completion reply and replay of completed histories, set
 `CHATZ_TEST_TEMPORAL_ADDRESS=127.0.0.1:17233` alongside the disposable
 PostgreSQL test variables in that setup and run
-`go test -race -count=1 ./internal/coordinator -run '^TestTemporalCoordinatorReplay$'`.
-The test uses its own task queue in the `chatz` namespace.
+`go test -race -count=1 ./internal/coordinator -run '^TestTemporal'`.
+Each test uses its own task queue in the `chatz` namespace.

@@ -5,6 +5,7 @@
 package coordinator
 
 import (
+	"errors"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -15,6 +16,8 @@ import (
 	"github.com/rmorlok/chatz/internal/relay"
 )
 
+// stubVersion is the implicit pin in histories from before Reconcile
+// recorded the worker's choice of agent.
 const stubVersion = "stub.v1"
 
 // modelStep tracks one Generate activity, including all of its retries.
@@ -22,9 +25,11 @@ const stubVersion = "stub.v1"
 // produce. Its reservation identifies the message, its parent and the turn.
 // The future is Temporal's handle to the eventual activity result.
 type modelStep struct {
-	segment database.AssistantSegment
-	future  workflow.Future
-	cancel  workflow.CancelFunc
+	segment   database.AssistantSegment
+	version   string
+	future    workflow.Future
+	cancel    workflow.CancelFunc
+	suspended bool // Missing definition. Retain the reservation until a wake-up.
 }
 
 // generate starts a model step and immediately returns control to the loop.
@@ -42,11 +47,15 @@ func generate(
 	ctx = workflow.WithActivityOptions(
 		ctx,
 		workflow.ActivityOptions{
-			StartToCloseTimeout:    15 * time.Second,
-			ScheduleToCloseTimeout: time.Minute,
+			HeartbeatTimeout:       5 * time.Second,
+			StartToCloseTimeout:    2 * time.Minute,
+			ScheduleToCloseTimeout: stepBudget,
 			WaitForCancellation:    true,
 			RetryPolicy: &temporal.RetryPolicy{
-				MaximumAttempts: 3,
+				InitialInterval:    time.Second,
+				BackoffCoefficient: 2,
+				MaximumInterval:    10 * time.Second,
+				MaximumAttempts:    3,
 			},
 		},
 	)
@@ -62,6 +71,7 @@ func generate(
 
 	return &modelStep{
 		segment: s,
+		version: version,
 		future:  f,
 		cancel:  cancel,
 	}
@@ -78,7 +88,7 @@ func generate(
 //
 // On the usual path, Reconcile selects the oldest queued input, Start opens
 // its turn, Generate saves an assistant message, and Settle closes the turn.
-// The stub currently produces one assistant message per turn.
+// The text agent currently produces one assistant message per turn.
 //
 // One turn can span several passes through the loop. A signal can wake us
 // while Generate is running. We reconcile again before deciding whether to
@@ -91,12 +101,6 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 	if in.ConversationID.ValidatePrefix(id.PrefixConversation) != nil ||
 		info.WorkflowExecution.ID != relay.WorkflowID(in.ConversationID) {
 		return temporal.NewNonRetryableApplicationError("invalid conversation workflow", "InvalidConversation", nil)
-	}
-
-	// The first start supplies only a conversation ID. Continue-As-New
-	// carries the chosen agent version forward to the next run.
-	if in.AgentVersion == "" {
-		in.AgentVersion = stubVersion
 	}
 
 	// Reconcile, Start and Settle make short, ordered database changes.
@@ -132,7 +136,7 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 			req.Running = &step.segment
 		}
 
-		var state database.CoordinatorState
+		var state reconcileResult
 		if err := workflow.ExecuteActivity(
 			control,
 			reconcileName,
@@ -145,12 +149,19 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 		// has processed commands 1 through 7. Any of those sends may still
 		// be queued and withdrawable until Start admits it.
 		in.AppliedThrough = state.Through
+		// Use the choice recorded with the proposal, never a registry
+		// lookup during replay. Continue-As-New carries the pin forward.
+		if state.AgentVersion != "" {
+			in.AgentVersion = state.AgentVersion
+		} else if in.AgentVersion == "" {
+			in.AgentVersion = stubVersion
+		}
 
 		if step != nil {
 			// Handle the existing step before considering new work. Even if
 			// it finishes here, the snapshot above predates settlement.
 			// Read the inbox again before choosing the next turn.
-			finished, err := step.advance(control, wake, state)
+			finished, err := step.advance(control, wake, state.CoordinatorState)
 			if err != nil {
 				return err
 			}
@@ -177,7 +188,7 @@ func Conversation(ctx workflow.Context, in relay.Input) error {
 					control,
 					active.Segment,
 					state.Through,
-					false, // failed
+					"", // No model failure to report.
 				); err != nil {
 					return err
 				}
@@ -238,7 +249,8 @@ func (step *modelStep) advance(
 	state database.CoordinatorState,
 ) (bool, error) {
 	current := state.Active != nil && state.Active.Segment.TurnID == step.segment.TurnID
-	if !current || state.Active.Stopping || state.Suspended || state.Deleted {
+	stopping := !current || state.Active.Stopping || state.Suspended || state.Deleted
+	if stopping {
 		// Request cancellation promptly, even if more commands remain.
 		// The request itself does not release the conversation's slot.
 		step.cancel()
@@ -248,6 +260,12 @@ func (step *modelStep) advance(
 		return false, nil
 	}
 
+	// A signal after a missing version lets the operator resume the same
+	// task once the definition is restored. Recheck Stop and saved state
+	// before resubmitting the original reservation and pin.
+	if step.suspended && !stopping && !state.Active.Saved {
+		*step = *generate(ctx, step.segment, step.version)
+	}
 	if !step.future.IsReady() {
 		// Calling Get here would prevent the loop from handling the next
 		// command until generation finished. Wake on either event instead.
@@ -258,7 +276,7 @@ func (step *modelStep) advance(
 	// Get can now return immediately. Remember the outcome and release
 	// the child context. Settle checks for an answer that may have been
 	// saved before Temporal reported a timeout.
-	failed := step.future.Get(ctx, nil) != nil
+	err := step.future.Get(ctx, nil)
 	step.cancel()
 
 	if !current {
@@ -266,7 +284,41 @@ func (step *modelStep) advance(
 		return true, nil
 	}
 
-	return settle(ctx, step.segment, state.Through, failed)
+	failure := failureReason(err)
+	if failure == "agent_version_unavailable" && !stopping && !state.Active.Saved {
+		// Keep the slot and remain responsive to commands without polling
+		// or silently switching this turn to the current definition.
+		step.suspended = true
+		return false, workflow.Await(ctx, func() bool { return wake.Len() > 0 })
+	}
+	return settle(ctx, step.segment, state.Through, failure)
+}
+
+// failureReason reduces Temporal's final error to a safe turn diagnostic.
+// Never store exception messages, arbitrary error types or provider data.
+func failureReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if temporal.IsTimeoutError(err) {
+		return "generation_timeout"
+	}
+	var app *temporal.ApplicationError
+	if errors.As(err, &app) {
+		switch app.Type() {
+		case "AgentVersionUnavailable":
+			return "agent_version_unavailable"
+		case "InvalidCredentials":
+			return "invalid_credentials"
+		case "UnsupportedModel":
+			return "unsupported_model"
+		case "InputTooLarge":
+			return "input_too_large"
+		case "EmptyResponse":
+			return "empty_response"
+		}
+	}
+	return "generation_failed"
 }
 
 // settle asks PostgreSQL to record the turn's final outcome and free its
@@ -281,14 +333,15 @@ func settle(
 	ctx workflow.Context,
 	segment database.AssistantSegment,
 	through int64,
-	failed bool,
+	failure string,
 ) (bool, error) {
 	var settled bool
 
 	req := settleRequest{
 		Segment: segment,
 		Through: through,
-		Failed:  failed,
+		Failed:  failure != "",
+		Failure: failure,
 	}
 	err := workflow.ExecuteActivity(ctx, settleName, req).Get(ctx, &settled)
 

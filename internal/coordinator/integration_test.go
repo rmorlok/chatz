@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/rmorlok/chatz/internal/agent"
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/database/dbtest"
 	"github.com/rmorlok/chatz/internal/id"
@@ -38,7 +39,7 @@ func TestTemporalCoordinatorReplay(t *testing.T) {
 	owner := id.New(id.PrefixUser)
 	// Keep the worker off the shared queue used by relay-only tests.
 	queue := relay.TaskQueue + "-" + owner.String()
-	w, _ := newWorker(c, store, queue)
+	w, _ := newWorker(c, queue, &activities{store: store, model: agent.NewScripted()})
 	require.NoError(t, w.Start())
 	defer w.Stop()
 
@@ -50,7 +51,7 @@ func TestTemporalCoordinatorReplay(t *testing.T) {
 	b, err := store.Create(ctx, owner, "b", "")
 	require.NoError(t, err)
 	const prompt = "private prompt for replay test"
-	const reply = "This is a stub response."
+	const reply = "This is a scripted response."
 	send := func(chat database.CreatedConversation, key string, parent id.ID) id.ID {
 		t.Helper()
 		receipt, err := store.SendMessage(ctx, owner, chat.ConversationID, key, database.SendMessageInput{
@@ -158,7 +159,7 @@ func TestTemporalCoordinatorReplay(t *testing.T) {
 		// Search the binary history, including failure details and raw payloads.
 		raw, err := history.Marshal()
 		require.NoError(t, err)
-		for _, text := range []string{prompt, reply} {
+		for _, text := range []string{prompt, reply, "a scripted response.", "You are the Chatz assistant"} {
 			require.False(t, bytes.Contains(raw, []byte(text)), "chat text leaked into Temporal history")
 		}
 		require.NoError(t, replayer.ReplayWorkflowHistoryWithOptions(nil, history, worker.ReplayWorkflowHistoryOptions{

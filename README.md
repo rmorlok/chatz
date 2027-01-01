@@ -17,8 +17,9 @@ disposable database. No external identity, model key or host DNS edits are requi
 
 Use the [conversation API](docs/conversation-api.md) to manage private chats,
 queue messages and withdraw pending input. The [worker](docs/clients.md#command-delivery)
-runs one Temporal workflow per conversation. It saves a fixed stub answer
-for each turn without calling a model provider. Chat, archive and plugin
+runs one Temporal workflow per conversation. The [text agent](docs/agent.md)
+streams a scripted answer inside the worker without external credentials.
+Reload the conversation to see the saved answer. Chat, archive and plugin
 panels are still placeholders.
 
 ## Run the Go services
