@@ -2,8 +2,9 @@
 
 The [version 1 fixtures](../internal/preview/testdata/events-v1.json) cover a
 successful turn, a cancellation and a failure. Each example is a separate
-stream. These are the worker and adapter contracts. Redis transport, browser
-attachment and the Temporal model activity are separate implementation steps.
+stream. The [Temporal activity](agent.md#running-a-model-step) implements
+the producer side. The [Redis transport](https://github.com/rmorlok/chatz/issues/20)
+and browser attachment are separate implementation steps.
 
 ## Producing an answer
 
@@ -11,7 +12,9 @@ attachment and the Temporal model activity are separate implementation steps.
    with the original segment. Return the reserved message ID if the answer
    exists. On an error, stop and recheck the turn before attempting work.
 2. Call [`answer.Start`](../internal/answer/generation.go) once per attempt.
-   Pass the first useful text to `Append` promptly, then batch later deltas.
+   [Consume](../internal/answer/stream.go) passes the first nonempty text
+   to `Append` immediately, then batches up to 50 ms or 1 KiB. Individual
+   provider deltas stay intact, even when larger than the batch target.
    The generation keeps the full text in memory. A nil publisher disables
    previews. Calls have a 100 ms deadline. A failed publication pauses
    further delta attempts for one second while buffering continues. The
@@ -22,6 +25,12 @@ attachment and the Temporal model activity are separate implementation steps.
    reset before ending the span. If that fails, skip the end and request
    a refresh. If another generation won, send only the refresh. A failed
    save sends neither.
+
+Admission announces the promoted input and starts one run for the turn.
+A failed stream requests a refresh of that generation when possible.
+The next attempt opens a new span. Only settlement emits the terminal
+run event, based on the committed turn state. Live updates are optional
+and may be missed or repeated.
 
 ## Consuming updates
 

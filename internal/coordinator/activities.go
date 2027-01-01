@@ -10,8 +10,9 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/rmorlok/chatz/internal/answer"
+	"github.com/rmorlok/chatz/internal/agent"
 	"github.com/rmorlok/chatz/internal/database"
+	"github.com/rmorlok/chatz/internal/preview"
 	"github.com/rmorlok/chatz/internal/relay"
 )
 
@@ -28,21 +29,26 @@ func NewWorker(
 	c client.Client,
 	store *database.Conversations,
 ) (worker.Worker, <-chan struct{}) {
-	return newWorker(c, store, relay.TaskQueue)
+	// The demo works without credentials. Previews remain optional until
+	// the Redis transport is configured.
+	return newWorker(c, relay.TaskQueue, &activities{store: store, model: agent.NewScripted()})
 }
 
 // newWorker registers the conversation loop and the four activities it
 // schedules on the same task queue. Tests can supply an isolated queue.
 func newWorker(
 	c client.Client,
-	store *database.Conversations,
 	queue string,
+	a *activities,
 ) (worker.Worker, <-chan struct{}) {
 	failed := make(chan struct{})
 	w := worker.New(
 		c,
 		queue,
 		worker.Options{
+			// The SDK normally batches heartbeats for most of the timeout.
+			// Cap that delay so a Stop reaches a quiet provider promptly.
+			MaxHeartbeatThrottleInterval: heartbeatInterval,
 			// The SDK invokes this once, possibly after shutdown has begun.
 			OnFatalError: func(error) { close(failed) },
 		},
@@ -53,9 +59,6 @@ func newWorker(
 		workflow.RegisterOptions{Name: relay.WorkflowName},
 	)
 
-	a := &activities{
-		store: store,
-	}
 	w.RegisterActivityWithOptions(
 		a.Reconcile,
 		activity.RegisterOptions{Name: reconcileName},
@@ -76,11 +79,14 @@ func newWorker(
 	return w, failed
 }
 
-// activities owns the database operations behind the workflow's decisions.
+// activities shares the store, model and optional preview publisher across
+// turns. Each Generate attempt owns its own stream and response buffer.
 // Temporal records activity arguments, results and failures in history.
 // Pass IDs and outcomes across that boundary and keep message text here.
 type activities struct {
-	store *database.Conversations
+	store     *database.Conversations
+	model     agent.Model
+	publisher preview.Publisher
 }
 
 // reconcileRequest combines the workflow checkpoint with the reservation
@@ -91,6 +97,14 @@ type reconcileRequest struct {
 	Running *database.AssistantSegment
 }
 
+// reconcileResult pins a definition alongside the proposed turn. Keeping
+// the registry lookup inside the activity makes the choice replayable even
+// after a new worker changes the default. Older histories omit AgentVersion.
+type reconcileResult struct {
+	database.CoordinatorState
+	AgentVersion string
+}
+
 // Reconcile brings the workflow up to date with the saved chat. Each call
 // starts after PostgreSQL's last applied command, so losing an activity reply
 // after commit cannot cause the next attempt to apply that page twice.
@@ -99,9 +113,23 @@ type reconcileRequest struct {
 // the next input. The proposal includes fresh turn and answer IDs. Recording
 // them here gives every retry of Start the same IDs without drawing random
 // values in workflow code.
-func (a *activities) Reconcile(ctx context.Context, req reconcileRequest) (database.CoordinatorState, error) {
+func (a *activities) Reconcile(ctx context.Context, req reconcileRequest) (reconcileResult, error) {
 	state, err := a.store.Reconcile(ctx, req.Input.ConversationID, req.Running)
-	return state, activityError(err)
+	if err != nil {
+		return reconcileResult{}, activityError(err)
+	}
+
+	// Select the current definition for new work only. An existing turn
+	// must keep its pin, including across cancellation and recovery.
+	version := req.Input.AgentVersion
+	if state.Next != nil || version == "" {
+		definition, err := agent.Current(agent.Assistant)
+		if err != nil {
+			return reconcileResult{}, modelError(err)
+		}
+		version = definition.Ref().Version
+	}
+	return reconcileResult{CoordinatorState: state, AgentVersion: version}, nil
 }
 
 // Start admits a queued input. Admission moves the user's text into the
@@ -110,50 +138,29 @@ func (a *activities) Reconcile(ctx context.Context, req reconcileRequest) (datab
 // False with no error tells the workflow to discard the plan and reconcile.
 func (a *activities) Start(ctx context.Context, plan database.TurnPlan) (bool, error) {
 	started, err := a.store.StartTurn(ctx, plan)
+	if started && err == nil {
+		// A run spans the turn, including any replacement generations.
+		scope := turnPreview(plan.Segment)
+		preview.Notify(ctx, a.publisher, scope.Promoted(plan.Segment.ExpectedHeadID))
+		preview.Notify(ctx, a.publisher, scope.RunStarted())
+		preview.Notify(ctx, a.publisher, scope.Status("working"))
+	}
 	return started, activityError(err)
 }
 
-// generateRequest pins the agent version and the identity of the assistant
-// message across retries. An attempt that needs to regenerate starts with
-// an empty buffer so it cannot mix text from different attempts.
-type generateRequest struct {
-	Segment      database.AssistantSegment
-	AgentVersion string
-}
-
-// Generate produces one assistant segment. The stub takes the same path to
-// save the final message as a model would, without contacting a provider.
-// Saving advances the branch head and leaves the turn open for Settle.
-func (a *activities) Generate(
-	ctx context.Context,
-	req generateRequest,
-) error {
-	if req.AgentVersion != stubVersion {
-		return temporal.NewNonRetryableApplicationError("unsupported agent version", "UnsupportedAgent", nil)
-	}
-
-	// An earlier attempt may have committed its answer and lost the reply
-	// to Temporal. Reuse that answer. Otherwise the store checks that the
-	// turn, parent message and access permissions still allow generation.
-	saved, err := a.store.AssistantSaved(ctx, req.Segment)
-	if err != nil || saved {
-		return activityError(err)
-	}
-
-	// The nil publisher disables live previews. Append buffers text in
-	// memory. Only Save writes the full answer after rechecking the turn.
-	g := answer.Start(ctx, nil, req.Segment)
-	g.Append(ctx, "This is a stub response.")
-	return activityError(g.Save(ctx, a.store))
+// turnPreview routes lifecycle hints to viewers of the admitted branch.
+func turnPreview(s database.AssistantSegment) preview.Scope {
+	return preview.Scope{ConversationID: s.ConversationID, BranchID: s.BranchID, TurnID: s.TurnID}
 }
 
 // settleRequest ties the activity outcome to the exact turn and the last
-// command the workflow has considered. Failed describes Generate's result.
+// command the workflow has considered. Failure is a safe reason code.
 // A saved answer can still prove success after an activity timeout.
 type settleRequest struct {
 	Segment database.AssistantSegment
 	Through int64
-	Failed  bool
+	Failure string
+	Failed  bool // Accepted from workers predating reason codes.
 }
 
 // Settle determines the final turn state from the saved answer, current
@@ -161,8 +168,29 @@ type settleRequest struct {
 // the turn is closed or gone. If the database can no longer confirm the
 // decision from this snapshot, false asks the workflow to reconcile again.
 func (a *activities) Settle(ctx context.Context, req settleRequest) (bool, error) {
-	settled, err := a.store.SettleTurn(ctx, req.Segment, req.Through, req.Failed)
-	return settled, activityError(err)
+	if req.Failed && req.Failure == "" {
+		req.Failure = "generation_failed"
+	}
+	result, err := a.store.SettleTurn(ctx, req.Segment, req.Through, req.Failure)
+	if err != nil {
+		return false, activityError(err)
+	}
+
+	// Only announce a terminal outcome after the transaction commits.
+	// The stored answer can win a race with cancellation or timeout.
+	scope := turnPreview(req.Segment)
+	switch result.State {
+	case "complete":
+		preview.Notify(ctx, a.publisher, scope.RunFinished(false))
+	case "cancelled", "interrupted":
+		preview.Notify(ctx, a.publisher, scope.RunFinished(true))
+	case "failed":
+		preview.Notify(ctx, a.publisher, scope.RunError())
+	}
+	if result.State != "" {
+		preview.Notify(ctx, a.publisher, scope.Refresh())
+	}
+	return result.Closed, nil
 }
 
 // activityError keeps row contents and connection details out of Temporal
@@ -174,14 +202,20 @@ func activityError(err error) error {
 		return nil
 	case errors.Is(err, context.Canceled):
 		return temporal.NewCanceledError()
-	case errors.Is(err, database.ErrAccessDenied),
-		errors.Is(err, database.ErrArchived),
-		errors.Is(err, database.ErrStaleTurn),
-		errors.Is(err, database.ErrConversationNotFound),
-		errors.Is(err, database.ErrConversationConflict),
-		errors.Is(err, database.ErrInvalidConversation):
+	case conversationChanged(err):
 		return temporal.NewNonRetryableApplicationError("conversation state changed", "ConversationChanged", nil)
 	default:
 		return temporal.NewApplicationError("conversation storage unavailable", "StorageUnavailable")
 	}
+}
+
+// conversationChanged reports whether a fresh read of the conversation
+// is required before this reservation can be used again.
+func conversationChanged(err error) bool {
+	return errors.Is(err, database.ErrAccessDenied) ||
+		errors.Is(err, database.ErrArchived) ||
+		errors.Is(err, database.ErrStaleTurn) ||
+		errors.Is(err, database.ErrConversationNotFound) ||
+		errors.Is(err, database.ErrConversationConflict) ||
+		errors.Is(err, database.ErrInvalidConversation)
 }

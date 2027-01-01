@@ -19,6 +19,23 @@ func queuePrompt(t *testing.T, c *Conversations, owner id.ID, b Branch, key stri
 	return receipt
 }
 
+// requireTerminalTurn checks that a closed turn has a reason only on failure.
+func requireTerminalTurn(t *testing.T, db DB, turn id.ID, state, reason string) {
+	t.Helper()
+	var gotState string
+	var gotReason *string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT state, reason FROM turns WHERE id = $1", turn).
+		Scan(&gotState, &gotReason))
+	require.Equal(t, state, gotState)
+	if reason == "" {
+		require.Nil(t, gotReason)
+	} else {
+		require.Equal(t, &reason, gotReason)
+	}
+}
+
+// TestCoordinatorReplayAcrossBranches checks that retries preserve the order
+// of queued work and never close a later turn on a different branch.
 func TestCoordinatorReplayAcrossBranches(t *testing.T) {
 	ctx := t.Context()
 	db := runtimeDB(t)
@@ -67,19 +84,24 @@ func TestCoordinatorReplayAcrossBranches(t *testing.T) {
 
 	// The workflow must drain any commands that arrived before closing the turn.
 	third := queuePrompt(t, c, owner, root, "third")
-	closed, err := c.SettleTurn(ctx, plan.Segment, state.Through, false)
+	settled, err := c.SettleTurn(ctx, plan.Segment, state.Through, "")
 	require.NoError(t, err)
-	require.False(t, closed)
+	require.Equal(t, Settlement{}, settled)
 	state, err = c.Reconcile(ctx, conversation, &plan.Segment)
 	require.NoError(t, err)
 	require.Equal(t, third.CommandSeq, state.Through)
 	require.Nil(t, state.Next)
 	require.Equal(t, &ActiveTurn{Segment: plan.Segment, Saved: true}, state.Active)
-	for range 2 {
-		closed, err = c.SettleTurn(ctx, plan.Segment, state.Through, true)
+
+	// A saved answer wins over a timeout. Only the first call closes the turn.
+	for _, want := range []string{"complete", ""} {
+		settled, err = c.SettleTurn(ctx, plan.Segment, state.Through, "timeout")
 		require.NoError(t, err)
-		require.True(t, closed)
+		require.Equal(t, Settlement{Closed: true, State: want}, settled)
 	}
+	requireTerminalTurn(t, db, plan.Segment.TurnID, "complete", "")
+
+	// The root branch can now take the slot.
 	state, err = c.Reconcile(ctx, conversation, nil)
 	require.NoError(t, err)
 	require.Nil(t, state.Active)
@@ -87,16 +109,14 @@ func TestCoordinatorReplayAcrossBranches(t *testing.T) {
 	require.Equal(t, second.CommandSeq, state.Next.Seq)
 	require.Equal(t, root.ID, state.Next.Segment.BranchID)
 	require.Equal(t, root.HeadMessageID, state.Next.ParentID)
-	var status string
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT state FROM turns WHERE id = $1", plan.Segment.TurnID).Scan(&status))
-	require.Equal(t, "complete", status, "a saved answer wins over a timeout")
-
 	started, err := c.StartTurn(ctx, *state.Next)
 	require.NoError(t, err)
 	require.True(t, started)
-	closed, err = c.SettleTurn(ctx, plan.Segment, state.Through, true)
+
+	// A stale retry on the fork leaves the new turn untouched.
+	settled, err = c.SettleTurn(ctx, plan.Segment, state.Through, "timeout")
 	require.NoError(t, err)
-	require.True(t, closed, "a stale settlement is already satisfied")
+	require.Equal(t, Settlement{Closed: true}, settled)
 	recovered, err = c.Reconcile(ctx, conversation, nil)
 	require.NoError(t, err)
 	require.NotNil(t, recovered.Active)
@@ -116,6 +136,36 @@ func TestCoordinatorReplayAcrossBranches(t *testing.T) {
 	require.Equal(t, plan.Segment.MessageID, snapshot.Messages[2].ID)
 }
 
+// TestCoordinatorSettlesUnansweredTurn checks that a concurrent stop takes
+// precedence over the failure of an unfinished model call.
+func TestCoordinatorSettlesUnansweredTurn(t *testing.T) {
+	for _, tc := range []struct{ state, reason string }{
+		{"failed", "model_failed"},
+		{"cancelled", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			// Leave the turn without an answer, optionally requesting a stop.
+			db := dbtest.New(t)
+			c := NewConversations(db, time.Now)
+			s := startAssistant(t, c)
+			if tc.state == "cancelled" {
+				schemaExec(t, db, "", "UPDATE turns SET state = 'stopping' WHERE id = $1", s.TurnID)
+			}
+
+			// A lost acknowledgement can cause a retry with a different error.
+			settled, err := c.SettleTurn(t.Context(), s, 0, "model_failed")
+			require.NoError(t, err)
+			require.Equal(t, Settlement{Closed: true, State: tc.state}, settled)
+			retry, err := c.SettleTurn(t.Context(), s, 0, "timeout")
+			require.NoError(t, err)
+			require.Equal(t, Settlement{Closed: true}, retry)
+			requireTerminalTurn(t, db, s.TurnID, tc.state, tc.reason)
+		})
+	}
+}
+
+// TestCoordinatorReleasesSlotAfterRevocation checks that a revoked user
+// cannot receive a late answer or start another queued turn.
 func TestCoordinatorReleasesSlotAfterRevocation(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.New(t)
@@ -131,6 +181,8 @@ func TestCoordinatorReleasesSlotAfterRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, started)
 	s := state.Next.Segment
+
+	// Revoke access while the first generation is still in progress.
 	require.NoError(t, NewAccounts(db, time.Now).RevokeUser(ctx, owner))
 	state, err = c.Reconcile(ctx, b.ConversationID, &s)
 	require.NoError(t, err)
@@ -139,16 +191,16 @@ func TestCoordinatorReleasesSlotAfterRevocation(t *testing.T) {
 	require.True(t, state.Active.Stopping)
 	_, err = c.SaveAssistant(ctx, s, "late")
 	require.ErrorIs(t, err, ErrAccessDenied)
-	closed, err := c.SettleTurn(ctx, s, state.Through, true)
+
+	// Access loss interrupts the turn even if generation also failed.
+	settled, err := c.SettleTurn(ctx, s, state.Through, "model_failed")
 	require.NoError(t, err)
-	require.True(t, closed)
+	require.Equal(t, Settlement{Closed: true, State: "interrupted"}, settled)
+	requireTerminalTurn(t, db, s.TurnID, "interrupted", "")
 	state, err = c.Reconcile(ctx, b.ConversationID, nil)
 	require.NoError(t, err)
 	require.Nil(t, state.Active)
 	require.Nil(t, state.Next)
-	var status string
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT state FROM turns WHERE id = $1", s.TurnID).Scan(&status))
-	require.Equal(t, "interrupted", status)
 }
 
 func TestCoordinatorSkipsConflictingReservation(t *testing.T) {

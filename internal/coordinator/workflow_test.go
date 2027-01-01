@@ -16,6 +16,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/rmorlok/chatz/internal/agent"
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/id"
 	"github.com/rmorlok/chatz/internal/relay"
@@ -142,8 +143,10 @@ func TestLateSignalBeforeRollover(t *testing.T) {
 	require.True(t, checked.Load())
 }
 
+// TestRecoveredTurnRetries verifies that a fresh workflow can finish an
+// existing turn with one shared retry budget and reservation.
 func TestRecoveredTurnRetries(t *testing.T) {
-	in := relay.Input{ConversationID: id.New(id.PrefixConversation), AgentVersion: stubVersion}
+	in := relay.Input{ConversationID: id.New(id.PrefixConversation), AgentVersion: "v1"}
 	env := workflowEnv(in.ConversationID)
 	env.SetContinueAsNewSuggested(true)
 	s := database.AssistantSegment{TurnScope: database.TurnScope{
@@ -167,6 +170,7 @@ func TestRecoveredTurnRetries(t *testing.T) {
 	}, activity.RegisterOptions{Name: generateName})
 	env.RegisterActivityWithOptions(func(_ context.Context, req settleRequest) (bool, error) {
 		assert.True(t, req.Failed)
+		assert.Equal(t, "generation_failed", req.Failure)
 		assert.Equal(t, s, req.Segment)
 		n := settlements.Add(1)
 		assert.Equal(t, int64(n), req.Through)
@@ -178,6 +182,51 @@ func TestRecoveredTurnRetries(t *testing.T) {
 	require.ErrorAs(t, env.GetWorkflowError(), &rollover)
 	require.Equal(t, int32(3), attempts.Load())
 	require.Equal(t, int32(2), settlements.Load())
+}
+
+// TestSuspendedVersion waits for a wake-up before retrying the exact
+// reservation. A missing definition must never trigger a fallback prompt.
+func TestSuspendedVersion(t *testing.T) {
+	in := relay.Input{ConversationID: id.New(id.PrefixConversation), AgentVersion: "pinned"}
+	env := workflowEnv(in.ConversationID)
+	s := database.AssistantSegment{TurnScope: database.TurnScope{
+		OwnerID: id.New(id.PrefixUser), ConversationID: in.ConversationID,
+		BranchID: id.New(id.PrefixBranch), ExpectedHeadID: id.New(id.PrefixMessage), TurnID: id.New(id.PrefixTurn),
+	}, MessageID: id.New(id.PrefixMessage)}
+
+	// Recover an open turn on a worker missing its definition.
+	var attempts atomic.Int32
+	var settled atomic.Bool
+	env.RegisterActivityWithOptions(func(_ context.Context, req reconcileRequest) (reconcileResult, error) {
+		state := database.CoordinatorState{Deleted: settled.Load()}
+		if !state.Deleted {
+			state.Active = &database.ActiveTurn{Segment: s, Saved: attempts.Load() == 2}
+		}
+		return reconcileResult{CoordinatorState: state, AgentVersion: in.AgentVersion}, nil
+	}, activity.RegisterOptions{Name: reconcileName})
+	env.RegisterActivityWithOptions(func(_ context.Context, req generateRequest) error {
+		assert.Equal(t, generateRequest{Segment: s, AgentVersion: in.AgentVersion}, req)
+		if attempts.Add(1) == 1 {
+			return modelError(agent.ErrVersionUnavailable)
+		}
+		return nil
+	}, activity.RegisterOptions{Name: generateName})
+	env.RegisterActivityWithOptions(func(_ context.Context, req settleRequest) (bool, error) {
+		assert.Empty(t, req.Failure)
+		settled.Store(true)
+		return true, nil
+	}, activity.RegisterOptions{Name: settleName})
+
+	// Only a new signal after restoration should restart the step.
+	env.RegisterDelayedCallback(func() {
+		assert.Equal(t, int32(1), attempts.Load())
+		assert.False(t, settled.Load())
+		env.SignalWorkflow(relay.SignalName, relay.CommandsAvailable{})
+	}, time.Hour)
+	env.ExecuteWorkflow(relay.WorkflowName, in)
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, int32(2), attempts.Load())
+	require.True(t, settled.Load())
 }
 
 func TestActivityFailureOmitsRawDetails(t *testing.T) {
