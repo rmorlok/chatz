@@ -82,6 +82,8 @@ completion. It waits for signals while idle. One turn can run across all
 branches at a time. Other conversations can progress independently. The
 current `stub.v1` activity saves a fixed response without provider credentials
 or live previews. Reload the conversation to see committed messages.
+The [text agent guide](agent.md) describes how to exercise the versioned
+prompt and scripted stream independently of the worker.
 
 When Temporal suggests Continue-As-New, the coordinator finishes the active
 turn and checks for late signals. The next run receives the conversation ID,
