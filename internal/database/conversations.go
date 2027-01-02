@@ -175,13 +175,14 @@ const conversationSource = `
 	WHERE c.owner_id = $1 AND u.disabled_at IS NULL AND c.deleted_at IS NULL`
 
 // conversationSummaries adds the same projections to the list and detail
-// queries. A queued send is visible even before a worker processes it.
+// queries. A queued send or retry is visible before a worker processes it.
 // These reads stay out of the lock query used for writes.
 const conversationSummaries = conversationColumns + `,
 	COALESCE(
 		CASE WHEN c.archived_at IS NOT NULL THEN 'archived' END,
 		(SELECT state FROM turns WHERE conversation_id = c.id AND state IN ('running', 'stopping')),
 		CASE WHEN EXISTS (SELECT FROM pending_inputs WHERE conversation_id = c.id AND disposition = 'queued')
+		       OR EXISTS (SELECT FROM conversation_commands WHERE conversation_id = c.id AND ` + queuedRetry + `)
 		     THEN 'queued' END,
 		(SELECT state FROM turns WHERE conversation_id = c.id ORDER BY started_at DESC, id DESC LIMIT 1),
 		'idle'),

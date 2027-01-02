@@ -27,7 +27,9 @@ serves these frames over SSE.
    a refresh. If another generation won, send only the refresh. A failed
    save sends neither.
 
-Admission announces the promoted input and starts one run for the turn.
+Admission starts one run for the turn. A send announces the newly promoted
+input first. An explicit [Retry](conversation-api.md#retry-a-turn) reuses
+the saved instruction and starts a new run without another promotion.
 A failed stream requests a refresh of that generation when possible.
 The next attempt opens a new span. Only settlement emits the terminal
 run event, based on the committed turn state. Live updates are optional

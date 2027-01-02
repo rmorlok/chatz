@@ -101,6 +101,19 @@ func (c *Conversations) Append(ctx context.Context, owner id.ID, expected Branch
 		if err := lockTurn(ctx, tx, b, id.Nil); err != nil {
 			return err
 		}
+		// A queued retry has already promised this exact input to its
+		// caller. Ordinary sends wait in command order, but an idle history
+		// append would otherwise bypass that queue and invalidate the plan.
+		var reserved bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT FROM conversation_commands
+				WHERE conversation_id = $1 AND `+queuedRetry+` AND target_ids->>'branchId' = $2)`,
+			current.ID, b.ID).Scan(&reserved); err != nil {
+			return err
+		}
+		if reserved {
+			return b.conflict()
+		}
 		var err error
 		result, err = appendMessage(ctx, tx, current, b, input, c.timestamp())
 		return err

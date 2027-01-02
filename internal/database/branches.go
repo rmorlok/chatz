@@ -29,7 +29,10 @@ type ConversationSnapshot struct {
 	Branch       Branch
 	Messages     []Message
 	QueuedInputs []QueuedInput
-	Turn         *Turn // Nil until this branch has admitted its first input.
+	// RetryQueued marks a pending generation from an existing instruction
+	// on this branch. It has no new user text to show in QueuedInputs.
+	RetryQueued bool
+	Turn        *Turn // Nil until this branch has admitted its first input.
 }
 
 // QueuedInput is a saved instruction waiting for admission. CommandID
@@ -96,8 +99,8 @@ func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selec
 	return snapshot, nil
 }
 
-// readQueue returns only withdrawable sends on the selected branch in
-// command order, including those still waiting for workflow delivery.
+// readQueue returns withdrawable sends in command order and checks for a
+// pending retry on this branch, including work awaiting workflow delivery.
 func (s *ConversationSnapshot) readQueue(ctx context.Context, tx DB) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT cmd.command_id, p.command_seq, p.message_id, p.client_message_id,
@@ -117,7 +120,19 @@ func (s *ConversationSnapshot) readQueue(ctx context.Context, tx DB) error {
 		}
 		s.QueuedInputs = append(s.QueuedInputs, in)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Active work on any branch takes precedence over queued work in the
+	// summary. Other statuses need no extra read for a pending retry.
+	switch s.Conversation.Status {
+	case "queued", "running", "stopping":
+		return tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT FROM conversation_commands
+			WHERE conversation_id = $1 AND `+queuedRetry+` AND target_ids->>'branchId' = $2)`,
+			s.Conversation.ID, s.Branch.ID).Scan(&s.RetryQueued)
+	}
+	return nil
 }
 
 // readTurn prefers the active turn. Otherwise the most recent outcome
@@ -272,16 +287,23 @@ func (c *Conversations) Fork(ctx context.Context, owner id.ID, source Branch, at
 		if !ancestor {
 			return b.conflict()
 		}
-		fork = Branch{ID: id.New(id.PrefixBranch), ConversationID: current.ID, ForkedFromID: b.ID,
-			ForkPointMessageID: at, HeadMessageID: at}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO branches (id, conversation_id, forked_from_id, fork_point_message_id,
-				head_message_id, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $4, $5, $5)`, fork.ID, current.ID, b.ID, at, c.timestamp())
+		fork, err = insertFork(ctx, tx, b, at, c.timestamp())
 		return err
 	})
 	if err != nil {
 		return Branch{}, err
 	}
 	return fork, nil
+}
+
+// insertFork shares the source's history through at without changing any
+// viewer's selection. The caller must lock the source and verify ancestry.
+func insertFork(ctx context.Context, tx DB, source Branch, at id.ID, now time.Time) (Branch, error) {
+	fork := Branch{ID: id.New(id.PrefixBranch), ConversationID: source.ConversationID, ForkedFromID: source.ID,
+		ForkPointMessageID: at, HeadMessageID: at}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO branches (id, conversation_id, forked_from_id, fork_point_message_id,
+			head_message_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $4, $5, $5)`, fork.ID, source.ConversationID, source.ID, at, now)
+	return fork, err
 }

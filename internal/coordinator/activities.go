@@ -114,9 +114,9 @@ type reconcileResult struct {
 // after commit cannot cause the next attempt to apply that page twice.
 //
 // The result identifies an open turn or, when caught up and idle, proposes
-// the next input. The proposal includes fresh turn and answer IDs. Recording
-// them here gives every retry of Start the same IDs without drawing random
-// values in workflow code.
+// the next input. An explicit Retry already reserved a turn in its receipt.
+// Recording the plan here gives every attempt of Start the same turn and
+// answer IDs without drawing random values in workflow code.
 func (a *activities) Reconcile(ctx context.Context, req reconcileRequest) (reconcileResult, error) {
 	state, err := a.store.Reconcile(ctx, req.Input.ConversationID, req.Running)
 	if err != nil {
@@ -136,8 +136,8 @@ func (a *activities) Reconcile(ctx context.Context, req reconcileRequest) (recon
 	return reconcileResult{CoordinatorState: state, AgentVersion: version}, nil
 }
 
-// Start admits a queued input. Admission moves the user's text into the
-// branch transcript and opens a running turn in the same transaction.
+// Start admits a queued send or explicit retry. A send promotes the user's
+// text into the transcript. A retry starts from an existing instruction.
 // True confirms this plan was admitted, including by a previous attempt.
 // False with no error tells the workflow to discard the plan and reconcile.
 func (a *activities) Start(ctx context.Context, plan database.TurnPlan) (bool, error) {
@@ -145,7 +145,9 @@ func (a *activities) Start(ctx context.Context, plan database.TurnPlan) (bool, e
 	if started && err == nil {
 		// A run spans the turn, including any replacement generations.
 		scope := turnPreview(plan.Segment)
-		preview.Notify(ctx, a.publisher, scope.Promoted(plan.Segment.ExpectedHeadID))
+		if !plan.Retry {
+			preview.Notify(ctx, a.publisher, scope.Promoted(plan.Segment.ExpectedHeadID))
+		}
 		preview.Notify(ctx, a.publisher, scope.RunStarted())
 		preview.Notify(ctx, a.publisher, scope.Status("working"))
 	}

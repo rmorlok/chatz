@@ -78,13 +78,14 @@ func generate(
 }
 
 // Conversation coordinates every branch of a chat from the first send
-// through deletion. The API records sends and withdrawals as numbered
+// through deletion. The API records sends, withdrawals and retries as numbered
 // commands in the conversation's inbox. The relay signals this workflow
 // to check that inbox.
 //
-// A turn begins when a queued input becomes a user message in the transcript.
-// The conversation has one execution slot shared by all branches. A running
-// or stopping turn holds that slot until its final state is recorded.
+// A send starts a turn by promoting a queued input to a user message.
+// An explicit retry starts a new turn from a previously saved instruction.
+// Both claim the one execution slot shared by all branches. A running or
+// stopping turn holds that slot until its final state is recorded.
 //
 // On the usual path, Reconcile selects the oldest queued input, Start opens
 // its turn, Generate saves an assistant message, and Settle closes the turn.

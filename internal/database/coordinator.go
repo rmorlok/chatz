@@ -23,16 +23,17 @@ type CoordinatorState struct {
 	Active                   *ActiveTurn
 }
 
-// TurnPlan describes the next two links in a branch's message history.
-// ParentID is the current head, possibly empty. StartTurn appends the queued
-// user message (Segment.ExpectedHeadID) to that head. Generate can then
-// append the reserved answer (Segment.MessageID) to the user message.
+// TurnPlan describes the next turn on a branch. ParentID is the current
+// head. A send promotes a new user message (Segment.ExpectedHeadID) onto
+// it. An explicit retry already has that input at the head. Both reserve
+// a new assistant message ID for Generate.
 //
-// Seq identifies the send to admit. Through includes all commands considered
+// Seq identifies the command to admit. Through includes all commands considered
 // when choosing it, including any later sends or withdrawals.
 type TurnPlan struct {
 	Segment      AssistantSegment
 	ParentID     id.ID `json:",omitempty"`
+	Retry        bool  `json:",omitempty"` // Absent in older Temporal histories.
 	Seq, Through int64
 }
 
@@ -106,18 +107,24 @@ func (c *Conversations) Reconcile(ctx context.Context, conversation id.ID, runni
 		}
 
 		plan := &TurnPlan{Through: result.Through}
-		var branch, input id.ID
+		var branch, input, turn id.ID
 		err = tx.QueryRowContext(ctx, nextInput, conversation).
-			Scan(&plan.Seq, &branch, &input, &plan.ParentID)
+			Scan(&plan.Seq, &branch, &input, &plan.ParentID, &turn)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		// Only Retry has already promised the caller a turn ID. A send's
+		// optional target turn instead identifies the run seen by its author.
+		plan.Retry = !turn.IsNil()
+		if !plan.Retry {
+			turn = id.New(id.PrefixTurn)
+		}
 		plan.Segment = AssistantSegment{TurnScope: TurnScope{
 			OwnerID: l.owner, ConversationID: conversation, BranchID: branch, ExpectedHeadID: input,
-			TurnID: id.New(id.PrefixTurn), OwnerAccessEpoch: l.accessEpoch, ExecutionEpoch: l.executionEpoch,
+			TurnID: turn, OwnerAccessEpoch: l.accessEpoch, ExecutionEpoch: l.executionEpoch,
 		}, MessageID: id.New(id.PrefixMessage)}
 		result.Next = plan
 		return nil
@@ -125,14 +132,18 @@ func (c *Conversations) Reconcile(ctx context.Context, conversation id.ID, runni
 	return result, err
 }
 
-// nextInput selects the oldest applied send still in the queue across all
-// branches. StartTurn repeats this selection under lock before admission.
+// nextInput orders sends and explicit retries together across all branches.
+// Retries reference immutable instructions, so they have no pending text.
+// StartTurn repeats this selection under lock before admission.
 const nextInput = `
-	SELECT p.command_seq, p.branch_id, p.message_id, b.head_message_id
-	FROM pending_inputs p JOIN conversation_commands cmd USING (conversation_id, command_seq)
-	JOIN branches b ON b.conversation_id = p.conversation_id AND b.id = p.branch_id
-	WHERE p.conversation_id = $1 AND p.disposition = 'queued' AND cmd.disposition = 'queued'
-	ORDER BY p.command_seq LIMIT 1`
+	SELECT cmd.command_seq, b.id, COALESCE(p.message_id, cmd.target_ids->>'inputHeadId'),
+	       b.head_message_id, CASE WHEN cmd.kind = 'retry' THEN cmd.target_ids->>'turnId' END
+	FROM conversation_commands cmd
+	LEFT JOIN pending_inputs p USING (conversation_id, command_seq)
+	JOIN branches b ON b.conversation_id = cmd.conversation_id AND b.id = cmd.target_ids->>'branchId'
+	WHERE cmd.conversation_id = $1 AND cmd.disposition = 'queued'
+	  AND (cmd.kind = 'retry' OR (cmd.kind = 'send' AND p.disposition = 'queued'))
+	ORDER BY cmd.command_seq LIMIT 1`
 
 // active recovers an open turn from its input and the current branch head.
 // Only a complete assistant message directly answering that input in this
