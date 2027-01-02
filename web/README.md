@@ -24,8 +24,7 @@ streaming and concurrent chats.
 ## Delivery and recovery
 
 The [assistant-ui adapter](src/chat/Chat.tsx) projects the
-[conversation API](../docs/conversation-api.md) into a thread. Only an
-explicit send creates work. **Retry send** reuses the original keys and
+[conversation API](../docs/conversation-api.md) into a thread. **Retry send** reuses the original keys and
 payload if delivery is uncertain. Client and message IDs reconcile the local
 bubble with queued and saved text. You can [keep typing a follow-up](../docs/images/chat-follow-up.png)
 while the new chat gets its URL and loads its first snapshot. The editor keeps
@@ -33,6 +32,15 @@ focus, and **Send** becomes available when the chat confirms your first prompt.
 If a session check fails, the workspace stays hidden. **Try again** restores
 unsent text and retry keys from memory only after confirming the same account.
 Signing out, switching accounts, navigating away or reloading discards unsent edits.
+
+Choose **Retry** beside an [interrupted](../docs/images/chat-interrupted.png),
+stopped or failed answer to start a new turn from its saved input. If the
+answer was saved or the chat has moved on, the [new answer](../docs/images/chat-retried.png)
+opens on a separate branch in this tab. Your unsent draft comes
+with you. Use **Back** to reopen the original answer. If the original input is
+still the latest message and only a preview was lost, the new turn can use the
+same branch. **Retry queued** means the worker has yet to start that turn.
+If the request times out, select **Retry** again to recover the same receipt.
 
 Each tab loads a snapshot before attaching its own SSE reader. If text arrives
 while the viewer is loading a new turn, it holds those frames and applies only

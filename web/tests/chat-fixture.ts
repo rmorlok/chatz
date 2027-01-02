@@ -33,6 +33,21 @@ export function runningDetail(): Detail {
   }
 }
 
+/** A saved assistant prefix survives interruption and must remain on its original path. */
+export function failedDetail(): Detail {
+  const detail = runningDetail()
+  const draft = detail.draft!
+  detail.messages.push({
+    ...detail.messages[0]!, id: draft.messageId, role: 'assistant', clientMessageId: null,
+    parentId: draft.parentId, content: 'Friday is a good option. I would suggest', disposition: 'failed',
+  })
+  detail.branches[0]!.headMessageId = draft.messageId
+  detail.turn!.state = detail.conversation.status = 'interrupted'
+  detail.turn!.endedAt = now
+  detail.draft = undefined
+  return detail
+}
+
 /** Serve the signed-in browser through Vite's real HTTP proxy. Tests control the
  * saved snapshot and SSE updates separately to simulate lost delivery. */
 export async function startChat() {

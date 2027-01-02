@@ -75,6 +75,15 @@ export function sendMessage(id: string, csrf: string, key: string, body: SendInp
   })
 }
 
+/** The server recovers the original input and chooses the destination branch.
+ * A repeated request with the same key returns the same turn and branch. */
+export function retryTurn(id: string, turnId: string, csrf: string, key: string, signal: AbortSignal) {
+  const path = '/' + encodeURIComponent(id) + '/turns/' + encodeURIComponent(turnId) + '/retry'
+  return request<{ turnId: string, branchId: string }>(path, signal, {
+    method: 'POST', csrf, key, body: {},
+  })
+}
+
 /** Protect a newer title from an edit begun on an older version. */
 export function renameChat(chat: Summary, title: string, csrf: string, signal: AbortSignal) {
   return request<void>('/' + encodeURIComponent(chat.id), signal, {

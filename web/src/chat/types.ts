@@ -75,6 +75,7 @@ export type Detail = {
   branches: Branch[]
   messages: Message[]
   queuedInputs: QueuedInput[]
+  retryQueued?: boolean // An explicit Retry on this branch is awaiting admission.
   turn: Turn | null
   through: string
   draft?: Draft

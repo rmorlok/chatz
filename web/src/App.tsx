@@ -1,4 +1,4 @@
-import { createRef, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { createRef, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ChevronDown, LockKeyhole, Plug } from 'lucide-react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { readSession, recordNavigation, returnPath, signIn, signOut, type Session } from './auth'
@@ -46,6 +46,22 @@ function SignIn({ pending, error, onClick, retry }: AuthControls & { retry: bool
 const denied = 'We couldn’t sign you in. Check your invitation and use the invited account.'
 const unavailable = 'Sign-in is unavailable. Please try again.'
 
+/** Only the first send and Retry intentionally carry an editor to a new
+ * location. Match the previous entry once, so going Back from a retry fork
+ * cannot expose its draft or retry keys on the original branch. */
+function useComposition(owner?: string) {
+  const { key, state } = useLocation()
+  const navigation = useNavigationType()
+  const [editor, setEditor] = useState(() => ({ owner, key, draft: createRef<Composition>() }))
+  if (editor.owner !== owner || editor.key !== key) {
+    // Switch before rendering the new route's children, including on an
+    // account change while a previous draft is still held in memory.
+    const carry = editor.owner === owner && navigation !== 'POP' && state?.compositionKey === editor.key
+    setEditor({ owner, key, draft: carry ? editor.draft : createRef<Composition>() })
+  }
+  return editor.draft
+}
+
 /** Gate private routes on a verified session and discard account state at each identity change. */
 export function App() {
   const { pathname, search, key, state } = useLocation()
@@ -61,10 +77,10 @@ export function App() {
   const [attempt, setAttempt] = useState(0)
   const checking = useRef<AbortController | null>(null)
   const signedIn = Boolean(session?.userId)
-  // Assigning a new chat its first URL keeps the same editor. All other
-  // navigations (even another New chat) start with an empty in-memory draft.
+  // The first send keeps the mounted runtime. A retry fork restores the
+  // editor text into a fresh runtime with its own branch history.
   const compositionKey = navigation === 'REPLACE' ? state?.compositionKey ?? key : key
-  const composition = useMemo(() => createRef<Composition>(), [confirmedUserId, compositionKey])
+  const composition = useComposition(confirmedUserId)
 
   // A late focus response must never overwrite a newer navigation or logout.
   const checkSession = useEffectEvent(async (activity = false) => {

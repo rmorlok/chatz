@@ -1,6 +1,6 @@
 import { expect, test as base, type Page, type Request } from '@playwright/test'
 import events from '../../internal/preview/testdata/events-v1.json' with { type: 'json' }
-import { runningDetail, startChat } from './chat-fixture'
+import { failedDetail, runningDetail, startChat } from './chat-fixture'
 
 const test = base.extend<{ chat: Awaited<ReturnType<typeof startChat>> }>({
   // Each test owns the upstream, including any tabs left listening at teardown.
@@ -89,6 +89,127 @@ test('two tabs and a cold reload converge on one saved answer without submitting
     await expect(main.getByText('Meet on Friday.', { exact: true })).toHaveCount(1)
     await expect(main.getByText('Meet on', { exact: true })).toHaveCount(0)
   }
+  expect(chat.writes).toEqual([])
+})
+
+test('Retry after an interrupted answer opens a fork only in the initiating tab', async ({ page, chat, context }) => {
+  // Both tabs start with the same saved prefix. The replacement branch
+  // shares its input and has a distinct answer, turn and URL.
+  chat.detail = failedDetail()
+  const { conversation, turn, messages, branches } = chat.detail
+  const original = '/chat/' + conversation.id
+  const fork = 'brn_Yu7V1Q3yRg56Wm8T'
+  const nextTurn = 'trn_Yu7V1Q3yRg56Wm8T'
+  const answer = { ...messages[1]!, originBranchId: fork, id: 'msg_Yu7V1Q3yRg56Wm8T',
+    content: 'Monday at 10 works.', disposition: 'complete', turnId: nextTurn }
+  await page.route('/api/conversations/' + conversation.id + '?branch=' + fork, route => route.fulfill({ json: {
+    ...chat.detail, branchId: fork, conversation: { ...conversation, status: 'complete' },
+    branches: [...branches, { ...branches[0]!, id: fork, headMessageId: answer.id }],
+    messages: [messages[0], answer], turn: { ...turn, id: nextTurn, branchId: fork, state: 'complete' },
+  } }))
+  const other = await context.newPage()
+  await other.goto(original)
+  await expect(other.getByText(messages[1]!.content)).toBeVisible()
+  await page.bringToFront()
+  await page.goto(original)
+
+  // Simulate a lost response. The next explicit click must reuse the
+  // command key, even after a visibility check remounts the workspace.
+  const attempts: Request[] = []
+  await page.route('/api/conversations/' + conversation.id + '/turns/' + turn!.id + '/retry', route => {
+    attempts.push(route.request())
+    if (attempts.length === 1) return route.fulfill({ status: 503 })
+    return route.fulfill({ status: 202, json: {
+      commandId: 'cmd_Yu7V1Q3yRg56Wm8T', commandSeq: '2', branchId: fork, turnId: nextTurn,
+    } })
+  })
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  const editor = page.getByRole('textbox', { name: 'Message' })
+  await editor.fill('Unsent follow-up')
+  await retry.click()
+  await expect(page.getByRole('alert')).toContainText('Couldn’t confirm the retry')
+  const checked = page.waitForResponse('**/auth/login')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await checked
+  await expect(editor).toHaveValue('Unsent follow-up')
+  expect(attempts).toHaveLength(1)
+  await retry.click()
+  await expect(page).toHaveURL(original + '?branch=' + fork)
+  expect(attempts).toHaveLength(2)
+  const key = attempts[0]!.headers()['idempotency-key']
+  expect(key).toBeTruthy()
+  for (const attempt of attempts) {
+    expect(attempt.method()).toBe('POST')
+    expect(attempt.headers()['x-csrf-token']).toBe('authenticated')
+    expect(attempt.headers()['idempotency-key']).toBe(key)
+    expect(attempt.postDataJSON()).toEqual({})
+  }
+
+  // Only the new answer follows the prompt. The draft remains editable
+  // without leaking it into browser history or sending a second prompt.
+  const main = page.getByRole('main')
+  await expect(main.getByText(answer.content)).toBeVisible()
+  await expect(main.getByText(messages[0]!.content)).toHaveCount(1)
+  await expect(main).not.toContainText(messages[1]!.content)
+  await expect(retry).toHaveCount(0)
+  await expect(editor).toHaveValue('Unsent follow-up')
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain('Unsent follow-up')
+
+  // Back and a refresh in the other tab still show the original path.
+  await page.goBack()
+  await expect(page).toHaveURL(original)
+  await expect(main.getByText(messages[1]!.content)).toBeVisible()
+  await expect(editor).toHaveValue('')
+  await other.bringToFront()
+  await other.reload()
+  await expect(other).toHaveURL(original)
+  await expect(other.getByText(messages[1]!.content)).toBeVisible()
+  expect(chat.writes).toEqual([])
+})
+
+test('Retry after a lost preview waits on the same branch and ignores repeated clicks', async ({ page, chat }) => {
+  // No assistant text survived. Hold the receipt to exercise the send guard.
+  const detail = chat.detail
+  detail.draft = undefined
+  detail.conversation.status = detail.turn!.state = 'failed'
+  detail.turn!.reason = 'generation_timeout'
+  detail.turn!.endedAt = new Date().toISOString()
+  const original = '/chat/' + detail.conversation.id
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  let attempts = 0
+  await page.route('**/retry', async route => {
+    attempts++
+    await pending
+    detail.retryQueued = true
+    detail.conversation.status = 'queued'
+    return route.fulfill({ status: 202, json: {
+      commandId: 'cmd_Yu7V1Q3yRg56Wm8T', commandSeq: '2', branchId: detail.branchId, turnId: 'trn_Yu7V1Q3yRg56Wm8T',
+    } })
+  })
+  await page.goto(original)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  try {
+    await retry.evaluate(button => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Expected the Retry button')
+      button.click()
+      button.click()
+    })
+    await expect.poll(() => attempts).toBe(1)
+    await expect(retry).toBeDisabled()
+  } finally {
+    release()
+  }
+
+  // A queued retry has no copied input or extra branch. Reloading must
+  // not resubmit it or offer a second retry of the original failure.
+  await expect(page.getByText('Retry queued')).toBeVisible()
+  await expect(page).toHaveURL(original)
+  await page.reload()
+  await expect(page.getByText('Retry queued')).toBeVisible()
+  await expect(page.getByRole('main').getByText(detail.messages[0]!.content)).toHaveCount(1)
+  await expect(retry).toHaveCount(0)
+  expect(attempts).toBe(1)
   expect(chat.writes).toEqual([])
 })
 

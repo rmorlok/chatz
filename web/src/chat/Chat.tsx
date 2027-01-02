@@ -3,7 +3,7 @@ import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive,
   useAui, useExternalStoreRuntime, type ThreadMessageLike,
 } from '@assistant-ui/react'
-import { ArrowUp, Bot, Check, CodeXml, Copy, LoaderCircle, Mail, Pencil, Plane, X } from 'lucide-react'
+import { ArrowUp, Bot, Check, Clock3, CodeXml, Copy, LoaderCircle, Mail, Pencil, Plane, RotateCcw, X } from 'lucide-react'
 import { ApiError, renameChat } from './api'
 import type { WorkspaceContext } from './Workspace'
 import { ReadMarker } from './ReadMarker'
@@ -80,7 +80,8 @@ function turnError(turn: Turn | null | undefined) {
 export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, drawer, composition }: ChatProps) {
   const view = useConversation(id, branchId, refreshList, onUnauthorized)
   const { detail, refresh } = view
-  const { echo, sending, send, retry, dismiss } = useSend(detail, csrf, refresh, refreshList, onUnauthorized, composition)
+  const { echo, sending, send, retrySend, dismiss, retryAnswer, retryError } =
+    useSend(detail, csrf, refresh, refreshList, onUnauthorized, composition)
   const messages = useMessages(detail, echo)
   // Assigning the new chat its URL starts the first snapshot read. Keep
   // the local bubble and focused editor mounted through that read. Other
@@ -114,7 +115,9 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
   const empty = !messages.length && (!id || !!detail) && !archived
   const state = view.liveStatus || detail?.turn?.state
   const busy = state === 'running' || state === 'working' || state === 'stopping'
-  const failure = turnError(detail?.turn)
+  // A retry can wait on the same branch after a lost preview. Its old turn
+  // remains the latest outcome until the worker admits the new one.
+  const failure = detail?.retryQueued ? '' : turnError(detail?.turn)
   const title = detail?.conversation.title || (id && !detail ? 'Conversation' : 'New chat')
 
   return <AssistantRuntimeProvider runtime={runtime}>
@@ -145,7 +148,15 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
               </MessagePrimitive.Root>
             }}</ThreadPrimitive.Messages>
             {view.contextOmitted && <p className="notice">Some earlier messages were left out of the context for this answer.</p>}
-            {failure && <p className="notice" role="alert">{failure}</p>}
+            {failure && <div className="notice turn-failure">
+              <span role="alert">{retryError || failure}</span>
+              {!archived && <button className="subtle" onClick={retryAnswer} disabled={sending || !!echo}>
+                <RotateCcw size={15} aria-hidden />Retry
+              </button>}
+            </div>}
+            {detail?.retryQueued && !archived && <div className="progress" role="status">
+              <Clock3 size={15} aria-hidden />Retry queued
+            </div>}
             {busy && !archived && <div className="progress" role="status">
               <LoaderCircle size={15} className="spin" />{state === 'stopping' ? 'Stopping' : 'Working'}
             </div>}
@@ -162,7 +173,7 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
           </div>}
           {view.error && <p role="alert">{view.error} {retryLoad}</p>}
           {echo?.error && <div className="send-error" role="alert">{echo.error}
-            {!echo.editable && <button className="subtle" onClick={retry}>Retry send</button>}
+            {!echo.editable && <button className="subtle" onClick={retrySend}>Retry send</button>}
             <button className="subtle" onClick={() => {
               runtime.thread.composer.setText(echo.text)
               dismiss()

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { ApiError, createChat, newKey, sendMessage, type SendInput } from './api'
+import { ApiError, createChat, newKey, retryTurn, sendMessage, type SendInput } from './api'
 import type { Detail } from './types'
 
 /** A local echo belongs to one explicit send. It can outlive an ambiguous
@@ -16,9 +16,13 @@ export type Outgoing = {
   editable?: boolean
 }
 
-/** Only the current owner's unsent text and delivery receipt survive the
+/** Only the current owner's draft and pending command identities survive a
  * visibility lock. The transcript and stream position must load afresh. */
-export type Composition = { text: string, echo?: Outgoing }
+export type Composition = {
+  text: string
+  echo?: Outgoing
+  retry?: { turnId: string, key: string }
+}
 
 /** Freeze the observed head and turn with the request, including null on a new branch. */
 function targetFor(detail: Detail, text: string, clientMessageId: string) {
@@ -36,14 +40,15 @@ export function confirmed(detail: Detail | undefined, echo: Outgoing) {
     detail?.queuedInputs.some(q => q.messageId === echo.messageId || q.clientMessageId === echo.clientMessageId)
 }
 
-/** Only onNew and Retry send may write. Navigation drops the local request
- * without withdrawing a command that has already reached the server. */
+/** Only explicit sends and retries may write. Share one in-flight request
+ * so a branch change cannot strand an unconfirmed send on the old path. */
 export function useSend(detail: Detail | undefined, csrf: string, refresh: () => void,
   refreshList: () => void, onUnauthorized: () => void, composition: RefObject<Composition | null>) {
   const navigate = useNavigate()
-  const { key } = useLocation()
+  const { key: compositionKey } = useLocation()
   const [pending, setPending] = useState<Outgoing | undefined>(() => composition.current?.echo)
   const [sending, setSending] = useState(false)
+  const [retryError, setRetryError] = useState<{ turnId: string, message: string }>()
   const flight = useRef<AbortController | null>(null)
   useEffect(() => () => flight.current?.abort(), [])
 
@@ -53,7 +58,7 @@ export function useSend(detail: Detail | undefined, csrf: string, refresh: () =>
     // and require an explicit retry if the next snapshot cannot confirm it.
     const saved = echo && !echo.messageId && !echo.error
       ? { ...echo, error: 'Couldn’t confirm delivery. Retry with the same message.' } : echo
-    composition.current = { text: composition.current?.text ?? '', echo: saved }
+    composition.current = { text: composition.current?.text ?? '', echo: saved, retry: composition.current?.retry }
   }, [composition, echo])
   useEffect(() => {
     if (pending && !echo) setPending(undefined)
@@ -84,7 +89,7 @@ export function useSend(detail: Detail | undefined, csrf: string, refresh: () =>
       else {
         // A follow-up may already be in the editor. Carry only the router's
         // opaque key in history, keeping text and retry credentials in memory.
-        navigate('/chat/' + target.id, { replace: true, state: { compositionKey: key } })
+        navigate('/chat/' + target.id, { replace: true, state: { compositionKey } })
       }
     } catch (err) {
       if (request.signal.aborted) return
@@ -98,6 +103,41 @@ export function useSend(detail: Detail | undefined, csrf: string, refresh: () =>
         : 'Couldn’t confirm delivery. Retry with the same message.'
       setPending({ ...attempt, error, editable: [409, 422, 404].includes(status) })
       if (detail) refresh()
+    } finally {
+      flight.current = null
+      if (!request.signal.aborted) setSending(false)
+    }
+  }
+
+  /** Ask for a fresh answer to the saved input. Retain the key when a
+   * response is lost, including across a passive session check. */
+  async function retryAnswer() {
+    const draft = composition.current
+    if (!detail?.turn || detail.retryQueued || !draft || echo || flight.current) return
+    const turnId = detail.turn.id
+    if (draft.retry?.turnId !== turnId) draft.retry = { turnId, key: newKey() }
+    const request = new AbortController()
+    flight.current = request
+    setSending(true)
+    setRetryError(undefined)
+    try {
+      const id = detail.conversation.id
+      const receipt = await retryTurn(id, turnId, csrf, draft.retry.key, request.signal)
+      if (request.signal.aborted) return
+      refreshList()
+      if (receipt.branchId === detail.branchId) refresh()
+      else {
+        // Push the fork only in this tab. Back still opens the original
+        // answer. Keep the draft and idempotency key out of history.
+        navigate('/chat/' + id + '?branch=' + encodeURIComponent(receipt.branchId), { state: { compositionKey } })
+      }
+    } catch (err) {
+      if (request.signal.aborted) return
+      const status = err instanceof ApiError ? err.status : 0
+      if (status === 401 || status === 403) onUnauthorized()
+      if (status === 404 || status === 409) refresh()
+      setRetryError({ turnId, message: status === 409 ? 'This chat changed. Review the latest answer.'
+        : 'Couldn’t confirm the retry. Select Retry to check again.' })
     } finally {
       flight.current = null
       if (!request.signal.aborted) setSending(false)
@@ -121,5 +161,8 @@ export function useSend(detail: Detail | undefined, csrf: string, refresh: () =>
 
   // An SSE hint may reconcile the echo before its POST finishes. Keep the
   // second prompt in the composer until the first HTTP request settles.
-  return { echo, sending, send, retry: () => echo && submit(echo), dismiss: () => setPending(undefined) }
+  return {
+    echo, sending, send, retrySend: () => echo && submit(echo), dismiss: () => setPending(undefined),
+    retryAnswer, retryError: retryError?.turnId === detail?.turn?.id ? retryError?.message : undefined,
+  }
 }
