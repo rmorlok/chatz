@@ -22,8 +22,9 @@ const (
 	maxFrameBytes = 128 << 10
 )
 
-// Store shares the role's connection pool. The caller owns the client and
-// must enable context deadlines and disable retries of ambiguous appends.
+// Store uses the supplied connection pool. The API isolates blocking reads
+// from snapshots by giving each its own Store. The caller owns the client
+// and must enable context deadlines and disable retries of ambiguous appends.
 type Store struct {
 	client              *redis.Client
 	maxLen              int64

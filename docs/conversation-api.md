@@ -163,7 +163,14 @@ The API checks the session and conversation on every attachment. It
 expiry, logout, revocation, archive, deletion or failed verification.
 Reads and reconnects leave idle expiry unchanged. Archived snapshots
 are readable without live data. The stream returns `409` for an archived
-conversation and `503` if Redis is unconfigured.
+conversation and `503` with `previews_unavailable` if Redis is unconfigured.
+
+When all [viewer slots](clients.md#command-delivery) are occupied, the API
+returns `503` with `{"error":"stream_capacity"}` and `Retry-After: 5` before
+opening the stream. The current snapshot and cursor remain usable. Wait
+at least five seconds before retrying and back off on repeated failures.
+Native EventSource hides HTTP error details, so apply the same backoff
+when a connection fails to open.
 
 The API flushes an initial retry interval, sends a keepalive comment
 after ten quiet seconds and disables proxy buffering. Each viewer holds

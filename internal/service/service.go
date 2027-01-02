@@ -73,15 +73,11 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 			return err
 		}
 		defer clients.close()
-		var live liveReader
-		if clients.redis != nil {
-			live = redispreview.New(clients.redis)
-		}
 		// Shutdown normally waits for requests to finish. Tell subscriptions
 		// to detach while allowing ordinary requests to drain as usual.
 		streams, stop := context.WithCancel(ctx)
 		defer stop()
-		r := apiRouter(streams, logger, now, browser, conversations, live)
+		r := apiRouter(streams, logger, now, browser, conversations, clients.live)
 		api := newEndpoint("api", cfg.API.Address, r)
 		api.server.RegisterOnShutdown(stop)
 		endpoints = append(endpoints, api, newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))

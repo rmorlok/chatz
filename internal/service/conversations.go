@@ -19,13 +19,13 @@ import (
 // PostgreSQL authorizes the request before the handler reads any preview.
 type conversationAPI struct {
 	store   *database.Conversations
-	live    liveReader
+	live    *liveDelivery
 	streams context.Context // Cancelled at shutdown to detach long-lived requests.
 }
 
 // registerConversations installs the routes after the browser guard, which
 // supplies the owner and checks the origin and CSRF proof on mutations.
-func registerConversations(streams context.Context, r *gin.Engine, store *database.Conversations, live liveReader) {
+func registerConversations(streams context.Context, r *gin.Engine, store *database.Conversations, live *liveDelivery) {
 	api := conversationAPI{store: store, live: live, streams: streams}
 	group := r.Group("/api/conversations")
 	group.POST("", api.create)
@@ -308,7 +308,7 @@ func (a conversationAPI) overlay(ctx context.Context, saved database.Conversatio
 	if t := saved.Turn; t != nil && t.State == "running" && t.BranchID == scope.BranchID && t.InputHeadID == saved.Branch.HeadMessageID {
 		scope.TurnID = t.ID
 	}
-	live, err := a.live.Snapshot(ctx, scope)
+	live, err := a.live.snapshots.Snapshot(ctx, scope)
 	if err != nil || live.Cursor == "" {
 		return nil, ""
 	}

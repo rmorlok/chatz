@@ -38,7 +38,7 @@ const requestID = "X-Request-ID"
 // apiRouter puts the browser guard ahead of every private handler. The
 // streams context allows graceful shutdown to release long-lived readers.
 func apiRouter(streams context.Context, logger *slog.Logger, now func() time.Time, browser *auth.Browser,
-	conversations *database.Conversations, live liveReader) http.Handler {
+	conversations *database.Conversations, live *liveDelivery) http.Handler {
 	r := router(logger, now, web.Handler())
 	// Gin captures the active middleware when each route is registered.
 	browser.Register(r)

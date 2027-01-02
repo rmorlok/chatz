@@ -17,10 +17,22 @@ import (
 	"github.com/rmorlok/chatz/internal/preview/redispreview"
 )
 
-// liveReader is the read-only side of Redis delivery. A subscriber owns its
-// cursor and has no handle to the publisher, command relay or workflow.
-type liveReader interface {
+// liveDelivery shares a single admission limit across all conversations
+// served by this API. Only the events pool can block waiting for updates.
+type liveDelivery struct {
+	snapshots snapshotReader
+	events    eventReader
+	slots     chan struct{} // One occupied slot per attached viewer.
+}
+
+// snapshotReader reads a draft and cursor without waiting for new data.
+type snapshotReader interface {
 	Snapshot(context.Context, preview.Scope) (redispreview.Snapshot, error)
+}
+
+// eventReader follows a viewer's cursor without access to the publisher,
+// command relay or workflow.
+type eventReader interface {
 	Read(context.Context, id.ID, string, time.Duration) (redispreview.Batch, error)
 }
 
@@ -66,6 +78,18 @@ func (a conversationAPI) events(c *gin.Context) {
 		return
 	}
 
+	// Reserve capacity only after authorization, before opening SSE or
+	// starting a monitor. Keep the slot until the last blocking read
+	// returns, even if the browser has already disconnected.
+	select {
+	case a.live.slots <- struct{}{}:
+		defer func() { <-a.live.slots }()
+	default:
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "stream_capacity"})
+		return
+	}
+
 	// The monitor checks the session and conversation on a timer, even
 	// during a long silence. An archive and restore between checks still
 	// invalidates this subscription via the execution epoch.
@@ -92,13 +116,13 @@ func (a conversationAPI) events(c *gin.Context) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-store, no-transform")
 	c.Header("X-Accel-Buffering", "no")
-	follow(ctx, c.Writer, a.live, conversation, after)
+	follow(ctx, c.Writer, a.live.events, conversation, after)
 }
 
 // follow pulls one bounded batch at a time, flushing it before requesting
 // another. This gives each tab independent backpressure with no unbounded
 // queue. Disconnecting only ends this reader.
-func follow(ctx context.Context, w http.ResponseWriter, live liveReader, conversation id.ID, after string) {
+func follow(ctx context.Context, w http.ResponseWriter, live eventReader, conversation id.ID, after string) {
 	// Flush headers even if no frames are available. Give native clients
 	// a retry delay in case the connection drops during an outage.
 	if !writeEvents(ctx, w, "retry: 5000\n\n", nil) {

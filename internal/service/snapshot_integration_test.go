@@ -9,6 +9,7 @@ import (
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/id"
 	"github.com/rmorlok/chatz/internal/preview"
+	"github.com/rmorlok/chatz/internal/preview/redispreview"
 )
 
 // TestSnapshotRecovery follows a queued prompt through admission, preview
@@ -16,8 +17,9 @@ import (
 // leaves an obsolete draft behind and never sends completion events.
 func TestSnapshotRecovery(t *testing.T) {
 	ctx := t.Context()
-	live, client := liveTestStore(t)
-	f := newConversationFixtureWithLive(t, live)
+	clients := liveTestClients(t, 0)
+	live := redispreview.New(clients.redis)
+	f := newConversationFixtureWithLive(t, clients.live)
 	chat, err := f.store.Create(ctx, f.alice.owner, "chat", "")
 	require.NoError(t, err)
 	path := chats + "/" + chat.ConversationID.String()
@@ -126,7 +128,7 @@ func TestSnapshotRecovery(t *testing.T) {
 	settled, err := f.store.SettleTurn(ctx, s, state.Through, "")
 	require.NoError(t, err)
 	require.True(t, settled.Closed)
-	require.NoError(t, client.Close())
+	require.NoError(t, clients.redis.Close())
 	finished := snapshot()
 	require.Empty(t, finished.StreamCursor)
 	require.Nil(t, finished.Draft)

@@ -45,9 +45,14 @@ type Settings struct {
 	Telemetry        *Telemetry      `json:"telemetry,omitempty"`
 }
 
+// APISettings configures the HTTP listeners and live subscriptions of one API process.
 type APISettings struct {
 	Address       Value `json:"address,omitempty"`
 	HealthAddress Value `json:"healthAddress,omitempty"`
+	// MaxLiveViewers bounds concurrent event streams and their dedicated Redis
+	// connections. Bound this before go-redis allocates its pool bookkeeping.
+	// Zero in Go means the setting was omitted.
+	MaxLiveViewers int `json:"maxLiveViewers,omitempty" jsonschema:"minimum=1,maximum=65535"`
 }
 
 type WorkerSettings struct {

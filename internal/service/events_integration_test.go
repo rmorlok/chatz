@@ -11,29 +11,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rmorlok/chatz/internal/config"
 	"github.com/rmorlok/chatz/internal/id"
 	"github.com/rmorlok/chatz/internal/preview"
 	"github.com/rmorlok/chatz/internal/preview/redispreview"
 )
 
-// liveTestStore gives each test a separate pool so an outage simulation
-// closes only its own connections. Conversations use fresh random IDs.
-func liveTestStore(t *testing.T) (*redispreview.Store, *redis.Client) {
+// liveTestClients uses production API pools, isolated per test so closing
+// one to simulate an outage does not interfere with other viewers.
+func liveTestClients(t *testing.T, limit int) *roleClients {
 	t.Helper()
 	addr := os.Getenv("CHATZ_TEST_REDIS_ADDRESS")
 	if addr == "" {
 		t.Skip("set CHATZ_TEST_REDIS_ADDRESS to test live conversation delivery")
 	}
-	client := redis.NewClient(&redis.Options{
-		Addr: addr, Password: os.Getenv("CHATZ_TEST_REDIS_PASSWORD"),
-		ContextTimeoutEnabled: true, MaxRetries: -1, DialerRetries: 1,
-	})
-	t.Cleanup(func() { _ = client.Close() })
-	require.NoError(t, client.Ping(t.Context()).Err())
-	return redispreview.New(client), client
+	cfg := config.Settings{
+		API:   &config.APISettings{MaxLiveViewers: limit},
+		Redis: &config.Redis{Address: config.Value(addr), Password: config.Value(os.Getenv("CHATZ_TEST_REDIS_PASSWORD"))},
+	}
+	clients, err := openClients(t.Context(), config.API, cfg, NewLogger(io.Discard))
+	require.NoError(t, err)
+	t.Cleanup(clients.close)
+	require.False(t, clients.degraded.Load())
+	return clients
 }
 
 // openEvents makes a real streaming HTTP request through the same browser
@@ -79,8 +81,9 @@ func readFrame(t *testing.T, reader *bufio.Reader) string {
 // after missed content and reset after a worker replaces a generation.
 func TestLiveViewers(t *testing.T) {
 	ctx := t.Context()
-	live, client := liveTestStore(t)
-	f := newConversationFixtureWithLive(t, live)
+	clients := liveTestClients(t, 0)
+	live := redispreview.New(clients.redis)
+	f := newConversationFixtureWithLive(t, clients.live)
 	chat, err := f.store.Create(ctx, f.alice.owner, "chat", "")
 	require.NoError(t, err)
 	path := chats + "/" + chat.ConversationID.String() + "/events?after=0-0"
@@ -124,7 +127,7 @@ func TestLiveViewers(t *testing.T) {
 	require.NoError(t, live.Publish(ctx, s.Start()))
 	stale := openEvents(t, f.alice, server.URL, path, before)
 	require.Equal(t, resetStream, readFrame(t, stale))
-	require.NoError(t, client.Close())
+	require.NoError(t, clients.subscriptions.Close())
 	offline := openEvents(t, f.alice, server.URL, path, before)
 	require.Equal(t, resetStream, readFrame(t, offline))
 
@@ -155,8 +158,8 @@ func TestLiveDisabled(t *testing.T) {
 // TestLiveAccess checks authorization before exposing stream availability
 // and verifies that an archive/restore invalidates an already open reader.
 func TestLiveAccess(t *testing.T) {
-	live, _ := liveTestStore(t)
-	f := newConversationFixtureWithLive(t, live)
+	clients := liveTestClients(t, 0)
+	f := newConversationFixtureWithLive(t, clients.live)
 	chat, err := f.store.Create(t.Context(), f.alice.owner, "chat", "")
 	require.NoError(t, err)
 	path := chats + "/" + chat.ConversationID.String() + "/events?after=0-0"

@@ -17,7 +17,7 @@ import (
 )
 
 // quietReader blocks for the requested interval without delivering a frame.
-type quietReader struct{ liveReader }
+type quietReader struct{}
 
 // Read wakes on either a normal idle interval or subscription cancellation.
 func (quietReader) Read(ctx context.Context, _ id.ID, _ string, block time.Duration) (redispreview.Batch, error) {

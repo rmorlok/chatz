@@ -80,15 +80,15 @@ func newConversationFixture(t *testing.T) conversationFixture {
 }
 
 // newConversationFixtureWithLive lets tests share the production browser
-// guard, SQL store and optional live reader with two independent owners.
-func newConversationFixtureWithLive(t *testing.T, live liveReader) conversationFixture {
+// guard, SQL store and optional live readers with two independent owners.
+func newConversationFixtureWithLive(t *testing.T, live *liveDelivery) conversationFixture {
 	t.Helper()
 	return newConversationFixtureOn(t, dbtest.New(t), live)
 }
 
 // newConversationFixtureOn also accepts an instrumented test pool so
 // stream tests can count every query made by middleware and handlers.
-func newConversationFixtureOn(t *testing.T, db *sql.DB, live liveReader) conversationFixture {
+func newConversationFixtureOn(t *testing.T, db *sql.DB, live *liveDelivery) conversationFixture {
 	t.Helper()
 	ctx := t.Context()
 	accounts := database.NewAccounts(db, time.Now)

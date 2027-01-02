@@ -39,11 +39,6 @@ type frameBurst struct {
 	until  time.Time
 }
 
-// Snapshot supplies no draft. Each viewer already has a cursor.
-func (*frameBurst) Snapshot(context.Context, preview.Scope) (redispreview.Snapshot, error) {
-	return redispreview.Snapshot{}, nil
-}
-
 // Read drains at most one page per call and simulates a final reset.
 func (b *frameBurst) Read(ctx context.Context, _ id.ID, _ string, _ time.Duration) (redispreview.Batch, error) {
 	if n := min(len(b.frames), 32); n > 0 {
@@ -77,7 +72,7 @@ func TestStreamSQLIndependentOfChunkCount(t *testing.T) {
 	db := stdlib.OpenDB(*cfg)
 	defer db.Close()
 	live := &frameBurst{}
-	f := newConversationFixtureOn(t, db, live)
+	f := newConversationFixtureOn(t, db, &liveDelivery{events: live, slots: make(chan struct{}, 1)})
 	chat, err := f.store.Create(ctx, f.alice.owner, "chat", "")
 	require.NoError(t, err)
 	segment := preview.Segment{

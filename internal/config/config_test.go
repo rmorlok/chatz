@@ -26,6 +26,32 @@ func TestLoadRoles(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestMaxLiveViewers checks that only roles serving HTTP streams validate the limit.
+func TestMaxLiveViewers(t *testing.T) {
+	// Omitting the setting leaves the choice of default to the API.
+	cfg, err := Decode(strings.NewReader("{}"), API)
+	require.NoError(t, err)
+	require.Zero(t, cfg.API.MaxLiveViewers)
+
+	// Both ways to run the API accept a single viewer as the smallest pool.
+	for _, role := range []Role{API, All} {
+		cfg, err := Decode(strings.NewReader("api: {maxLiveViewers: 1}"), role)
+		require.NoError(t, err)
+		require.Equal(t, 1, cfg.API.MaxLiveViewers)
+	}
+
+	// Reject fractional, empty and oversized pools before allocating them.
+	for _, invalid := range []string{"0", "-1", "1.5", "65536"} {
+		_, err := Decode(strings.NewReader("api: {maxLiveViewers: "+invalid+"}"), API)
+		require.ErrorContains(t, err, "api.maxLiveViewers")
+	}
+
+	// A standalone worker discards the API section before validation.
+	worker, err := Decode(strings.NewReader("api: {maxLiveViewers: 0}"), Worker)
+	require.NoError(t, err)
+	require.Nil(t, worker.API)
+}
+
 func TestIdentityEndpointsRequireHTTPSOutsideLocalDevelopment(t *testing.T) {
 	for _, endpoint := range []string{
 		"http://oauth.local.test:8088", "http://127.0.0.1:8088", "http://marketplace.local.test",
