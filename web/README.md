@@ -27,15 +27,20 @@ The [assistant-ui adapter](src/chat/Chat.tsx) projects the
 [conversation API](../docs/conversation-api.md) into a thread. Only an
 explicit send creates work. **Retry send** reuses the original keys and
 payload if delivery is uncertain. Client and message IDs reconcile the local
-bubble with queued and saved text. Unsent text and retry keys survive a tab
-visibility check in memory for that account and route. Navigating away or
-reloading discards unsent edits.
+bubble with queued and saved text. You can type a follow-up while the first
+send creates the chat. The editor keeps that text when the chat gets its URL.
+If a session check fails, the workspace stays hidden. **Try again** restores
+unsent text and retry keys from memory only after confirming the same account.
+Signing out, switching accounts, navigating away or reloading discards unsent edits.
 
-Each tab loads a snapshot before attaching its own SSE reader. A gap invalidates
-the draft and Redis cursor together. The viewer reloads saved state and backs
-off after repeated failures. Switching chats detaches the reader without
-stopping the worker. Active chats refresh on focus, completion and a five-second
-poll while work is pending. Only viewing the end of the selected branch
+Each tab loads a snapshot before attaching its own SSE reader. If text arrives
+while the viewer is loading a new turn, it holds those frames and applies only
+the suffix missing from the snapshot. A gap invalidates the draft and Redis
+cursor together. The viewer reloads saved state and backs off after repeated
+failures. Switching chats detaches the reader without stopping the worker.
+Active chats refresh on focus and completion. While work is pending, the viewer
+also checks for saved progress every five seconds, even when Redis is unavailable
+or the stream is waiting to reconnect. Only viewing the end of the selected branch
 acknowledges its saved version. The live context omission notice can be missed
 on reload because the API doesn't persist it in the transcript.
 

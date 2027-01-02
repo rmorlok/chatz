@@ -1,4 +1,4 @@
-import { expect, test as base, type Request } from '@playwright/test'
+import { expect, test as base, type Page, type Request } from '@playwright/test'
 import events from '../../internal/preview/testdata/events-v1.json' with { type: 'json' }
 import { runningDetail, startChat } from './chat-fixture'
 
@@ -92,9 +92,88 @@ test('two tabs and a cold reload converge on one saved answer without submitting
   expect(chat.writes).toEqual([])
 })
 
-test('a failed first send retries the original request and reconciles one bubble by ID', async ({ page, chat }) => {
-  // An empty conversation has no prior head or turn. Hold the first
-  // response so the user can see their optimistic message before failure.
+test('a follow-up typed during the first send survives navigation to the new chat', async ({ page, chat }) => {
+  // Hold the first receipt until the user has started a second prompt.
+  const prompt = chat.detail.messages[0]!
+  let accept!: () => void
+  const pending = new Promise<void>(resolve => { accept = resolve })
+  await page.route('**/messages', async route => {
+    prompt.clientMessageId = route.request().postDataJSON().clientMessageId
+    await pending
+    return route.fulfill({ status: 202, json: {
+      commandId: 'cmd_7Ks9mPqR2xvN3bXY', commandSeq: '1', messageId: prompt.id,
+    } })
+  }, { times: 1 })
+
+  await page.goto('/chat')
+  const editor = page.getByRole('textbox', { name: 'Message' })
+  const followUp = '  Friday works.\nWhat about you? '
+  await editor.fill(prompt.content)
+  const posted = page.waitForRequest('**/messages')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  try {
+    await posted
+    await expect(page.getByText('Sending…', { exact: true })).toBeVisible()
+    await expect(page.getByRole('main').getByText(prompt.content, { exact: true })).toHaveCount(1)
+    await editor.fill(followUp)
+  } finally {
+    accept()
+  }
+
+  // Hydrating the saved transcript must carry over the exact text without
+  // posting it. Any second send would reach the upstream after the one-shot route.
+  await expect(page).toHaveURL('/chat/' + chat.detail.conversation.id)
+  await expect(page.getByText('Meet on', { exact: true })).toBeVisible()
+  await expect(editor).toHaveValue(followUp)
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain('Friday works')
+
+  // An explicit New chat still gets a fresh editor.
+  await page.getByRole('link', { name: 'New chat' }).click()
+  await expect(editor).toHaveValue('')
+  expect(chat.writes).toEqual(['/api/conversations'])
+})
+
+/** Fail just the passive check and verify private text stays hidden until a session is confirmed. */
+async function failSessionCheck(page: Page) {
+  await page.route('**/auth/login', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveCount(0)
+}
+
+test('a different account cannot recover the previous viewer’s draft after a failed check', async ({ page, chat }) => {
+  // Both accounts open New chat at the same URL in this tab.
+  await page.goto('/chat')
+  const editor = page.getByRole('textbox', { name: 'Message' })
+  await editor.fill('Private draft')
+  await failSessionCheck(page)
+
+  // The retry starts under the old account. The tab becomes visible
+  // again after the account changes, before that first response arrives.
+  await page.route('**/auth/login', route => route.fulfill({
+    json: { csrfToken: 'authenticated', userId: 'usr_7Ks9mPqR2xvN3bXY' },
+  }))
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/auth/login', async route => {
+    await pending
+    await route.fulfill({ json: { csrfToken: 'authenticated', userId: 'usr_K9mZ3pQ7bR5xV2nL' } })
+  }, { times: 1 })
+  const retry = page.waitForRequest('**/auth/login')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  try {
+    await retry
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    // The latest check must establish a fresh editor even with the old response outstanding.
+    await expect(editor).toHaveValue('')
+  } finally {
+    release()
+  }
+  expect(chat.writes).toEqual([])
+})
+
+test('session recovery preserves unsent text and retries the failed message only on request', async ({ page, chat }) => {
+  // An empty conversation has no prior head or turn.
   const detail = chat.detail
   const prompt = detail.messages[0]!
   prompt.content = 'When should we meet?\nI can do Friday afternoon.'
@@ -107,12 +186,9 @@ test('a failed first send retries the original request and reconciles one bubble
   detail.conversation.title = 'New chat'
   detail.conversation.titleSource = 'initial'
   const sends: Request[] = []
-  let fail!: () => void
-  const pending = new Promise<void>(resolve => { fail = resolve })
   await page.route('**/messages', async route => {
     sends.push(route.request())
     if (sends.length === 1) {
-      await pending
       return route.fulfill({ status: 503, json: { error: 'conversations_unavailable' } })
     }
     // A receipt reserves the message ID before the prompt appears in history.
@@ -128,24 +204,22 @@ test('a failed first send retries the original request and reconciles one bubble
     return route.fulfill({ status: 202, json: receipt })
   })
 
+  // Leave both an unconfirmed send and an unsent follow-up in the workspace.
   await page.goto('/chat')
-  await page.getByRole('textbox', { name: 'Message' }).fill(prompt.content)
+  const editor = page.getByRole('textbox', { name: 'Message' })
+  await editor.fill(prompt.content)
   await page.getByRole('button', { name: 'Send message' }).click()
   const main = page.getByRole('main')
   const bubble = main.getByText(prompt.content, { exact: true })
-  try {
-    await expect.poll(() => sends.length).toBe(1)
-    await expect(bubble).toHaveCount(1)
-  } finally {
-    fail()
-  }
-
-  // A visibility lock unmounts the private workspace. Restoring it must
-  // preserve the pending request and the keys without submitting them.
   await expect(page.getByRole('button', { name: 'Retry send' })).toBeVisible()
-  const session = page.waitForResponse('**/auth/login')
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await session
+  await expect(bubble).toHaveCount(1)
+  const followUp = 'Also,\nwho else is coming?'
+  await editor.fill(followUp)
+  await failSessionCheck(page)
+
+  // Restoring the same account recovers both without sending either.
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(editor).toHaveValue(followUp)
   await expect(bubble).toHaveCount(1)
   expect(sends).toHaveLength(1)
 
@@ -177,9 +251,11 @@ test('a failed first send retries the original request and reconciles one bubble
   await expect(main.getByText('Meet on', { exact: true })).toBeVisible()
   await expect(main.getByText('Queued', { exact: true })).toHaveCount(0)
   await expect(bubble).toHaveCount(1)
+  await expect(editor).toHaveValue(followUp)
   expect(sends).toHaveLength(2)
   expect(chat.writes).toEqual(['/api/conversations'])
 })
+
 test('pages history, opens only the unread branch and renames from its saved revision', async ({ page, chat }) => {
   const { conversation, through, branchId, branches } = chat.detail
   const older = { ...conversation, title: 'An older conversation', id: 'cnv_Yu7V1Q3yRg56Wm8T', status: 'complete' }

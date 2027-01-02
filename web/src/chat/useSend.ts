@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { ApiError, createChat, newKey, sendMessage, type SendInput } from './api'
 import type { Detail } from './types'
 
@@ -41,6 +41,7 @@ export function confirmed(detail: Detail | undefined, echo: Outgoing) {
 export function useSend(detail: Detail | undefined, csrf: string, refresh: () => void,
   refreshList: () => void, onUnauthorized: () => void, composition: RefObject<Composition | null>) {
   const navigate = useNavigate()
+  const { key } = useLocation()
   const [pending, setPending] = useState<Outgoing | undefined>(() => composition.current?.echo)
   const [sending, setSending] = useState(false)
   const flight = useRef<AbortController | null>(null)
@@ -80,7 +81,11 @@ export function useSend(detail: Detail | undefined, csrf: string, refresh: () =>
       setPending({ ...attempt, messageId: receipt.messageId })
       refreshList()
       if (detail) refresh()
-      else navigate('/chat/' + target.id, { replace: true })
+      else {
+        // A follow-up may already be in the editor. Carry only the router's
+        // opaque key in history, keeping text and retry credentials in memory.
+        navigate('/chat/' + target.id, { replace: true, state: { compositionKey: key } })
+      }
     } catch (err) {
       if (request.signal.aborted) return
       const status = err instanceof ApiError ? err.status : 0

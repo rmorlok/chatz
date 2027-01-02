@@ -13,6 +13,7 @@ type View = {
 }
 
 const interval = 5000
+const maxHeldFrames = 128
 
 /** Follow one tab's conversation using only GET requests. A fresh snapshot
  * authorizes and supplies each attachment. Only explicit user actions write. */
@@ -30,6 +31,7 @@ export function useConversation(id: string | undefined, branchId: string | undef
     const conversation = id
     let feed: Feed | undefined
     let source: EventSource | undefined
+    let held: Array<() => void> | undefined
     let request: AbortController | undefined
     let again = false
     let timer: number | undefined
@@ -47,20 +49,29 @@ export function useConversation(id: string | undefined, branchId: string | undef
     function detach() {
       source?.close()
       source = undefined
+      held = undefined
     }
 
-    /** Keep a single wake-up even if a connection fails during a GET. */
+    /** A pending turn needs regular saved progress checks even when Redis
+     * is unavailable or the next stream attachment is still backing off. */
+    function busy() {
+      return !!feed && ['queued', 'running', 'stopping', 'waiting'].includes(feed.detail.conversation.status)
+    }
+
+    /** Use one timer for both kinds of retry. An earlier poll can update
+     * the saved transcript without moving the attachment deadline. */
     function schedule(wait: number) {
       window.clearTimeout(timer)
-      timer = window.setTimeout(load, wait)
+      timer = window.setTimeout(load, busy() ? Math.min(wait, interval) : wait)
     }
 
-    /** EventSource hides HTTP status and Retry-After. Respect the capacity
-     * response's minimum delay, even if another action refreshes the detail. */
-    function backoff() {
-      retryAt = Date.now() + delay
+    /** A failed attachment must respect the capacity response's minimum
+     * delay, even on focus. An idle poll without a cursor can still attach
+     * immediately if an explicit refresh finds Redis healthy again. */
+    function backoff(reason: 'failure' | 'idle' = 'failure') {
+      if (reason === 'failure') retryAt = Date.now() + delay
+      schedule(delay)
       delay = Math.min(30_000, delay * 2)
-      schedule(retryAt - Date.now())
     }
 
     /** A transport reset or unmatched suffix invalidates both preview and
@@ -108,14 +119,25 @@ export function useConversation(id: string | undefined, branchId: string | undef
         } catch {
           return reset()
         }
-        if (next === 'reset') return reset()
         if (next === 'refresh') {
-          // Ignore a repeated hint while the GET is still in progress.
+          // RUN_STARTED can be followed immediately by text for a turn
+          // the old snapshot doesn't know yet. Hold the ordered suffix
+          // until the read triggered by this hint supplies its baseline.
+          // Later hints can still request a second, coalesced read.
           if (message.lastEventId === lastHint) return
           lastHint = message.lastEventId
+          held ??= []
           return void load()
         }
         if (next === feed) return
+        if (held) {
+          // A slow read must not grow an unbounded queue. On overflow,
+          // let the pending GET reattach from its own cursor instead.
+          if (held.length >= maxHeldFrames) return detach()
+          held.push(() => update(message))
+          return
+        }
+        if (next === 'reset') return reset()
         feed = next
         show()
       }
@@ -151,11 +173,12 @@ export function useConversation(id: string | undefined, branchId: string | undef
         if (previous && (previous.through !== detail.through ||
           previous.conversation.status !== detail.conversation.status)) refreshList()
 
-        const busy = ['queued', 'running', 'stopping', 'waiting'].includes(detail.conversation.status)
         if (detail.conversation.archivedAt) return show()
         if (!cursor || typeof EventSource === 'undefined') {
-          show('', busy)
-          backoff()
+          const active = busy()
+          show('', active)
+          if (active) schedule(interval)
+          else backoff('idle')
         } else if (retryAt > Date.now()) {
           show('', true)
           schedule(retryAt - Date.now())
@@ -164,7 +187,7 @@ export function useConversation(id: string | undefined, branchId: string | undef
           show()
           // Poll only while work is outstanding. This catches lost terminal
           // events without repeatedly fetching a quiet saved transcript.
-          if (busy) schedule(interval)
+          if (busy()) schedule(interval)
         }
       } catch (error) {
         if (signal.aborted) return
@@ -176,6 +199,7 @@ export function useConversation(id: string | undefined, branchId: string | undef
           show('This conversation is unavailable.')
           if (error.status === 401 || error.status === 403) unauthorized()
         } else {
+          if (held) detach()
           show('Couldn’t refresh the conversation. Trying again…', true)
           backoff()
         }
@@ -183,6 +207,14 @@ export function useConversation(id: string | undefined, branchId: string | undef
         if (!signal.aborted) {
           request = undefined
           if (again) void load()
+          else if (held) {
+            // The snapshot can include some or all of the held frames.
+            // Reuse the live handler to skip covered IDs, validate the
+            // remaining text and honor any subsequent lifecycle hint.
+            const frames = held
+            held = undefined
+            for (const replay of frames) replay()
+          }
         }
       }
     }

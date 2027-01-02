@@ -48,19 +48,23 @@ const unavailable = 'Sign-in is unavailable. Please try again.'
 
 /** Gate private routes on a verified session and discard account state at each identity change. */
 export function App() {
-  const { pathname, search, key } = useLocation()
+  const { pathname, search, key, state } = useLocation()
   const navigate = useNavigate()
   const navigation = useNavigationType()
   const [locked, setLocked] = useState(false)
   const [session, setSession] = useState<Session>()
+  // Ownership survives an inconclusive check. Only a verified session can
+  // render the workspace or supply credentials for a request.
+  const [confirmedUserId, setConfirmedUserId] = useState<string>()
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const checking = useRef<AbortController | null>(null)
   const signedIn = Boolean(session?.userId)
-  // The visibility lock unmounts the entire private view. Keep unsent work
-  // in memory only until the viewer changes accounts or navigates away.
-  const composition = useMemo(() => createRef<Composition>(), [session?.userId, key])
+  // Assigning a new chat its first URL keeps the same editor. All other
+  // navigations (even another New chat) start with an empty in-memory draft.
+  const compositionKey = navigation === 'REPLACE' ? state?.compositionKey ?? key : key
+  const composition = useMemo(() => createRef<Composition>(), [confirmedUserId, compositionKey])
 
   // A late focus response must never overwrite a newer navigation or logout.
   const checkSession = useEffectEvent(async (activity = false) => {
@@ -72,11 +76,12 @@ export function App() {
       if (activity && session?.userId && await recordNavigation(session.csrfToken, signal)) return
       const current = await readSession(signal)
       if (signal.aborted) return
-      if (session?.userId && current.userId !== session.userId) {
+      if (confirmedUserId && current.userId !== confirmedUserId) {
         // Never carry a previous account's conversation URL into a new session.
         navigate(current.userId ? '/chat' : '/', { replace: true })
       }
       if (current.userId) setError('')
+      setConfirmedUserId(current.userId)
       setSession(current)
     } catch {
       if (signal.aborted) return
@@ -118,8 +123,12 @@ export function App() {
     }
   }, [signedIn, pathname, navigation])
 
+  // During Try again the session is unset, but a draft may still belong
+  // to the last viewer. Another tab switch must supersede the retry before
+  // its older response can restore that viewer's private workspace.
+  const recheckingOwner = !!confirmedUserId && !session && pending
   useEffect(() => {
-    if (!signedIn || pending) return
+    if (!recheckingOwner && (!signedIn || pending)) return
     function visibilityChanged() {
       setLocked(true)
       if (document.hidden) checking.current?.abort()
@@ -136,7 +145,7 @@ export function App() {
       document.removeEventListener('visibilitychange', visibilityChanged)
       window.removeEventListener('focus', focused)
     }
-  }, [signedIn, pending])
+  }, [signedIn, pending, recheckingOwner])
 
   async function authenticate() {
     checking.current?.abort()
@@ -149,6 +158,8 @@ export function App() {
     try {
       if (session.userId) {
         await signOut(session.csrfToken)
+        setConfirmedUserId(undefined)
+        setSession(undefined)
       } else {
         const result = await signIn(session.csrfToken, returnPath(pathname, search))
         if (result === 'expired') {
@@ -186,7 +197,7 @@ export function App() {
     <Routes>
       <Route element={shell}>
         <Route index element={<Navigate to="/chat" replace />} />
-        <Route path="chat/:conversationId?" element={<ChatRoute />} />
+        <Route path="chat/:conversationId?" element={<ChatRoute key={compositionKey} />} />
         <Route path="archive" element={<ArchiveRoute />} />
         <Route path="plugins" element={<section className="panel"><h1>Plugins</h1>
           <p><Plug size={18} aria-hidden /> The connector marketplace is coming soon.</p>

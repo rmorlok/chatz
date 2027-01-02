@@ -89,14 +89,15 @@ export function Workspace({ csrf, composition, onUnauthorized, pending, error, s
   </div>
 }
 
-/** Give each branch its own assistant-ui runtime and local composer. */
+/** App keys this route by the lifetime of the editor, including the
+ * transition from a new chat to its assigned conversation ID. */
 export function ChatRoute() {
   const { conversationId } = useParams()
-  const { search, key } = useLocation()
+  const { search } = useLocation()
   const branchId = new URLSearchParams(search).get('branch') || undefined
   const context = useOutletContext<WorkspaceContext>()
   return <Suspense fallback={<div className="panel" aria-busy="true">Loading chat…</div>}>
-    <Chat key={key} id={conversationId} branchId={branchId} {...context} />
+    <Chat id={conversationId} branchId={branchId} {...context} />
   </Suspense>
 }
 
