@@ -147,6 +147,9 @@ func reject(c *gin.Context, status int, code string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": code})
 }
 
+// guard verifies the browser session before dispatch. Private API reads
+// can be automatic polls or reconnects, so only navigation and validated
+// mutations renew the idle deadline.
 func (b *Browser) guard(c *gin.Context) {
 	req := c.Request
 	path := req.URL.Path
@@ -176,7 +179,15 @@ func (b *Browser) guard(c *gin.Context) {
 		reject(c, http.StatusForbidden, "invalid_csrf")
 		return
 	}
-	session, err := b.accounts.CheckSession(req.Context(), token, idleLifetime)
+	check, idle := req.Context(), idleLifetime
+	passive := read && c.FullPath() != ""
+	if passive {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(check, sessionCheckTimeout)
+		defer cancel()
+		idle = 0
+	}
+	session, err := b.accounts.CheckSession(check, token, idle)
 	if errors.Is(err, database.ErrAccessDenied) {
 		if read && allowedReturn(path) {
 			c.Redirect(http.StatusSeeOther, "/?returnTo="+url.QueryEscape(path))
@@ -191,8 +202,15 @@ func (b *Browser) guard(c *gin.Context) {
 		return
 	}
 	c.Set(sessionKey, session)
-	if req.Method == http.MethodGet && c.FullPath() != "" {
-		b.guardStream(c, token)
+	if passive {
+		// Stream handlers can revalidate the same session without reading
+		// cookies or touching Gin's request state on another goroutine.
+		c.Set(streamKey, streamChecks{
+			now: b.provider.now,
+			session: func(ctx context.Context) (database.Session, error) {
+				return b.accounts.CheckSession(ctx, token, 0)
+			},
+		})
 	}
 }
 

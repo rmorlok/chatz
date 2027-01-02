@@ -68,16 +68,19 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		if err != nil {
 			return err
 		}
-		r := apiRouter(logger, now, browser, conversations)
-
 		clients, err := openClients(ctx, config.API, cfg, logger)
 		if err != nil {
 			return err
 		}
 		defer clients.close()
-		endpoints = append(endpoints,
-			newEndpoint("api", cfg.API.Address, r),
-			newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
+		// Shutdown normally waits for requests to finish. Tell subscriptions
+		// to detach while allowing ordinary requests to drain as usual.
+		streams, stop := context.WithCancel(ctx)
+		defer stop()
+		r := apiRouter(streams, logger, now, browser, conversations, clients.live)
+		api := newEndpoint("api", cfg.API.Address, r)
+		api.server.RegisterOnShutdown(stop)
+		endpoints = append(endpoints, api, newEndpoint("api-health", cfg.API.HealthAddress, probes(&ready, clients)))
 	}
 	var tasks *workerTasks
 	if cfg.Worker != nil {

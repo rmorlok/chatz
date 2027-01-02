@@ -148,9 +148,12 @@ the session. The session expires after 30 minutes of inactivity or 24 hours
 in total. Navigating between workspace pages renews the idle deadline.
 Returning to a tab or focusing a window rechecks access without renewing it.
 Signing out invalidates this browser's session. Operator revocation invalidates
-all of the user's sessions. The current SSE guard checks access before each
-write without extending idle time. The planned [chat stream](design/02-conversations.md#best-effort-reconnect)
-will recheck access on a bounded schedule independent of text delivery.
+all of the user's sessions. API polling, stream attachment and reconnects
+are passive. The [chat stream](conversation-api.md#follow-live-answers)
+checks the session and conversation every five seconds even in silence.
+The two checks share a one-second timeout. A failed check ends delivery.
+The guard also stops at the known idle or absolute deadline if it arrives
+first. Activity in another tab can renew idle time during a later check.
 
 ## Run the standalone browser smoke test
 

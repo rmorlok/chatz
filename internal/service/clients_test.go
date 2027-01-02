@@ -50,6 +50,36 @@ func TestRedisDegradesAndRecovers(t *testing.T) {
 	require.NotContains(t, log.String(), "secret")
 }
 
+// TestSubscriptionPool checks the default budget and the lifetime of
+// the API-only Redis client independently of the main pool.
+func TestSubscriptionPool(t *testing.T) {
+	server := miniredis.RunT(t)
+	cfg := config.Settings{Redis: &config.Redis{Address: config.Value(server.Addr())}}
+	logger := NewLogger(io.Discard)
+
+	// The API pings only the short-command pool until a viewer arrives.
+	api, err := openClients(t.Context(), config.API, cfg, logger)
+	require.NoError(t, err)
+	t.Cleanup(api.close)
+	require.Equal(t, defaultMaxLiveViewers, cap(api.live.slots))
+	require.Equal(t, cap(api.live.slots), api.subscriptions.Options().MaxActiveConns)
+	require.Equal(t, 1, server.CurrentConnectionCount())
+
+	// Exercise the second pool and check shutdown releases both clients.
+	require.NoError(t, api.subscriptions.Ping(t.Context()).Err())
+	require.Equal(t, 2, server.CurrentConnectionCount())
+	api.close()
+	require.Error(t, api.subscriptions.Ping(t.Context()).Err())
+	require.Error(t, api.redis.Ping(t.Context()).Err())
+
+	// A worker publishes previews but never holds a subscription.
+	worker, err := openClients(t.Context(), config.Worker, cfg, logger)
+	require.NoError(t, err)
+	t.Cleanup(worker.close)
+	require.Nil(t, worker.subscriptions)
+	require.Nil(t, worker.live)
+}
+
 func TestRedisPoolLifecycle(t *testing.T) {
 	for _, role := range []config.Role{config.API, config.Worker, config.All} {
 		t.Run(string(role), func(t *testing.T) {

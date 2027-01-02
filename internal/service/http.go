@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"io"
 	"log/slog"
@@ -34,12 +35,15 @@ func NewLogger(out io.Writer) *slog.Logger {
 
 const requestID = "X-Request-ID"
 
-func apiRouter(logger *slog.Logger, now func() time.Time, browser *auth.Browser, conversations *database.Conversations) http.Handler {
+// apiRouter puts the browser guard ahead of every private handler. The
+// streams context allows graceful shutdown to release long-lived readers.
+func apiRouter(streams context.Context, logger *slog.Logger, now func() time.Time, browser *auth.Browser,
+	conversations *database.Conversations, live *liveDelivery) http.Handler {
 	r := router(logger, now, web.Handler())
 	// Gin captures the active middleware when each route is registered.
 	browser.Register(r)
 	if conversations != nil {
-		registerConversations(r, conversations)
+		registerConversations(streams, r, conversations, live)
 	}
 	return r
 }

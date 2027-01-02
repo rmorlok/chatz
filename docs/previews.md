@@ -4,8 +4,8 @@ The [version 1 fixtures](../internal/preview/testdata/events-v1.json) cover a
 successful turn, a cancellation and a failure. Each example is a separate
 stream. The [Temporal activity](agent.md#running-a-model-step) uses the
 [Redis transport](../internal/preview/redispreview) when Redis is configured.
-The [authorized browser endpoint](https://github.com/rmorlok/chatz/issues/21)
-is a separate step.
+The [authorized browser endpoint](conversation-api.md#follow-live-answers)
+serves these frames over SSE.
 
 ## Producing an answer
 
@@ -123,7 +123,7 @@ lost completion test in `internal/answer`.
   source .local/stack/chatz.env
   export CHATZ_TEST_REDIS_ADDRESS="${CHATZ_REDIS_ADDRESS:-127.0.0.1:16379}"
   export CHATZ_TEST_REDIS_PASSWORD="$CHATZ_REDIS_PASSWORD"
-  go test -race -count=1 ./internal/preview/... ./internal/answer
+  go test -race -count=1 ./internal/preview/... ./internal/answer ./internal/service
 )
 ```
 

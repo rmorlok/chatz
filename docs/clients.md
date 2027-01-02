@@ -42,7 +42,8 @@ background checks and releases the clients.
   `127.0.0.1:8091` and the worker on `127.0.0.1:8092`. State changes are logged
   without credentials. A configured telemetry endpoint enables redisotel hooks
   using the process providers, with raw command statements disabled to keep
-  draft text out of traces. Exporter setup is later work.
+  draft text out of traces. The `redis.client` attribute identifies the pool.
+  Exporter setup is later work.
 - **Temporal.** Only the worker opens a Temporal connection. It checks the
   configured namespace before serving traffic. Provision the namespace before
   starting the worker. An unreachable service or missing namespace fails worker
@@ -84,7 +85,16 @@ branches at a time. Other conversations can progress independently. The
 With Redis configured, the worker publishes [live previews](previews.md)
 using its own Redis pool. Each update has a 100 ms deadline. If Redis is
 unconfigured or unavailable, the activity still buffers the answer and
-saves it on completion. Reload the conversation to see committed messages.
+saves it on completion.
+
+The API uses separate Redis pools for [live event streams](conversation-api.md#follow-live-answers)
+and for short operations such as snapshots and health checks. An idle
+stream can hold a connection while waiting in `XREAD`. Set `api.maxLiveViewers`
+to budget concurrent streams per API process (default 64, range 1–65,535).
+Each tab uses one slot. Connections open on demand. Allow for all replicas
+and the ordinary API and worker pools when sizing Redis. At capacity, the
+API returns `503` to additional subscribers. Shutdown detaches streams
+before closing both pools.
 
 When upgrading from the stub worker, stop the old pollers before starting
 the new ones. Both builds listen to the same task queue. The new worker

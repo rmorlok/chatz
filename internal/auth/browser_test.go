@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
@@ -278,6 +279,8 @@ func TestOriginCSRFAndReturnPath(t *testing.T) {
 	f.request("POST", "/api/write", testOrigin, next, "{}", 204)
 }
 
+// TestNavigationExtendsIdleExpiryButPassiveChecksDoNot keeps an unattended
+// tab from renewing a session through polling or streaming.
 func TestNavigationExtendsIdleExpiryButPassiveChecksDoNot(t *testing.T) {
 	f := newLoginTest(t)
 	f.request("POST", "/auth/activity", testOrigin, "", "", 401)
@@ -292,37 +295,49 @@ func TestNavigationExtendsIdleExpiryButPassiveChecksDoNot(t *testing.T) {
 	f.now = f.now.Add(idleLifetime - time.Minute)
 	_, active := f.bootstrap()
 	require.Equal(t, user, active)
+	// A background reconnect authenticates the session passively.
+	f.get("/api/conversations/123/events", 200)
 	f.request("POST", "/auth/activity", testOrigin, "wrong", "", 403)
 
-	// Neither the passive GET nor the rejected POST renewed the session.
+	// Neither passive GET nor the rejected POST renewed the session.
 	f.now = f.now.Add(time.Minute)
+	f.get("/api/conversations/123/events", 401)
 	f.request("POST", "/auth/activity", testOrigin, csrf, "", 401)
 	_, expired := f.bootstrap()
 	require.Empty(t, expired)
 }
 
+// TestOpenStreamLosesAccess checks that revocation is detected while the
+// stream is silent, without requiring an outgoing frame or heartbeat.
 func TestOpenStreamLosesAccess(t *testing.T) {
-	for _, reason := range []string{"logout", "disabled", "idle"} {
+	for _, reason := range []string{"logout", "disabled"} {
 		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
 			f := newLoginTest(t)
 			f.redirect(f.authorize(f.invite(), "/chat"), "/chat")
 			csrf, _ := f.bootstrap()
 			f.server.(*gin.Engine).GET("/api/live", func(c *gin.Context) {
+				// Start with a valid session and a successful first write.
+				stop := GuardStream(c, func(context.Context) error { return nil })
+				defer stop()
 				c.Header("Content-Type", "text/event-stream; charset=utf-8")
 				_, err := c.Writer.WriteString("data: initial\n\n")
 				require.NoError(t, err)
 				c.Writer.Flush()
+
+				// Invalidate the session elsewhere, then wait for the guard
+				// to interrupt the request without any further output.
 				switch reason {
 				case "logout":
 					f.request("POST", "/auth/logout", testOrigin, csrf, "", 204)
 				case "disabled":
 					require.NoError(t, f.accounts.RevokeUser(t.Context(), Session(c).UserID))
-				case "idle":
-					f.now = f.now.Add(idleLifetime)
 				}
-				_, err = c.Writer.Write([]byte("data: private\n\n"))
-				require.ErrorIs(t, err, database.ErrAccessDenied)
-				require.Error(t, c.Request.Context().Err())
+				select {
+				case <-c.Request.Context().Done():
+				case <-time.After(2 * streamCheckInterval):
+					t.Fatal("stream kept running after revocation")
+				}
 			})
 			w := f.get("/api/live", 200)
 			require.Equal(t, "data: initial\n\n", w.Body.String())

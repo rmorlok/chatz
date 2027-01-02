@@ -123,6 +123,31 @@ func TestReplayGap(t *testing.T) {
 	requireReset(t, store, conversation, latest.Cursor)
 }
 
+// TestMissingDelta keeps both the requested cursor and the tail, but
+// loses a frame in between. Replaying just the suffix would corrupt text.
+func TestMissingDelta(t *testing.T) {
+	store, s := testStore(t)
+	ctx := t.Context()
+	require.NoError(t, store.Publish(ctx, s.Start()))
+	start, err := store.Snapshot(ctx, s.Scope)
+	require.NoError(t, err)
+
+	// Drop the middle delta even though the latest draft is intact.
+	require.NoError(t, store.Publish(ctx, s.Content("a", "a")))
+	require.NoError(t, store.Publish(ctx, s.Content("b", "ab")))
+	middle, err := store.Snapshot(ctx, s.Scope)
+	require.NoError(t, err)
+	require.NoError(t, store.Publish(ctx, s.Content("c", "abc")))
+	require.NoError(t, store.client.XDel(ctx, streamKey(s.ConversationID), middle.Cursor).Err())
+
+	// The reader must discard the whole batch and reload the replacement.
+	requireReset(t, store, s.ConversationID, start.Cursor)
+	recovered, err := store.Snapshot(ctx, s.Scope)
+	require.NoError(t, err)
+	require.NotNil(t, recovered.Draft)
+	require.Equal(t, "abc", recovered.Draft.Text)
+}
+
 // TestDraftBaselineChanged requires a new snapshot after a replacement
 // or expiry, even when the original cursor still exists in the stream.
 func TestDraftBaselineChanged(t *testing.T) {

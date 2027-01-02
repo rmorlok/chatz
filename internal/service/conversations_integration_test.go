@@ -73,10 +73,24 @@ type conversationFixture struct {
 	guest, alice, bob conversationClient
 }
 
+// newConversationFixture runs the authenticated API without Redis.
 func newConversationFixture(t *testing.T) conversationFixture {
 	t.Helper()
+	return newConversationFixtureWithLive(t, nil)
+}
+
+// newConversationFixtureWithLive lets tests share the production browser
+// guard, SQL store and optional live readers with two independent owners.
+func newConversationFixtureWithLive(t *testing.T, live *liveDelivery) conversationFixture {
+	t.Helper()
+	return newConversationFixtureOn(t, dbtest.New(t), live)
+}
+
+// newConversationFixtureOn also accepts an instrumented test pool so
+// stream tests can count every query made by middleware and handlers.
+func newConversationFixtureOn(t *testing.T, db *sql.DB, live *liveDelivery) conversationFixture {
+	t.Helper()
 	ctx := t.Context()
-	db := dbtest.New(t)
 	accounts := database.NewAccounts(db, time.Now)
 	store := database.NewConversations(db, time.Now)
 	// Only discovery is needed here. Start with verified identities and issue
@@ -96,7 +110,7 @@ func newConversationFixture(t *testing.T) conversationFixture {
 			LoginKey: config.Value(strings.Repeat("ab", 32))},
 	}, accounts, time.Now)
 	require.NoError(t, err)
-	r := apiRouter(NewLogger(io.Discard), time.Now, b, store)
+	r := apiRouter(ctx, NewLogger(io.Discard), time.Now, b, store, live)
 	login := func(name string) conversationClient {
 		t.Helper()
 		email := name + "@example.test"

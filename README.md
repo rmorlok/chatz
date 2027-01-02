@@ -19,8 +19,9 @@ Use the [conversation API](docs/conversation-api.md) to manage private chats,
 queue messages and withdraw pending input. The [worker](docs/clients.md#command-delivery)
 runs one Temporal workflow per conversation. The [text agent](docs/agent.md)
 streams a scripted answer inside the worker without external credentials.
-Reload the conversation to see the saved answer. Chat, archive and plugin
-panels are still placeholders.
+With Redis configured, [follow live answers](docs/conversation-api.md#follow-live-answers)
+from multiple tabs. Reloading recovers the saved conversation even if
+live delivery fails. Chat, archive and plugin panels are still placeholders.
 
 ## Run the Go services
 
