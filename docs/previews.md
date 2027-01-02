@@ -65,9 +65,10 @@ The caller owns authorization. After loading the saved conversation, call
 `Store.Snapshot` for the selected branch and running turn. Overlay the draft
 only if its parent matches the saved head and its message is still absent.
 The snapshot cursor includes later status changes and can differ from the
-draft cursor. An empty stream starts at `0-0`. If the draft disappeared
-while its stream still references it, the cursor is empty. Show the saved
-view and wait for the next periodic snapshot before reattaching.
+draft cursor. An empty stream starts at `0-0`. If the stream references
+a missing or replaced draft, the cursor is empty even when saved state
+shows a different turn or no running turn. Show the saved view and wait
+for the next periodic snapshot before reattaching.
 
 Call `Store.Read` with the conversation ID and the last delivered cursor.
 Each viewer gets up to 32 subsequent frames. A zero wait polls once.

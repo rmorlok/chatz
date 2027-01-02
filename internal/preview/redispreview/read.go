@@ -38,9 +38,9 @@ type Snapshot struct {
 	Draft  *Draft
 }
 
-// Snapshot reads both keys together without extending their lifetimes.
-// A missing or mismatched draft leaves the saved transcript untouched.
-// Pass an empty TurnID to fetch only the current conversation cursor.
+// Snapshot reads the stream tail and any requested draft together without
+// extending their lifetimes. An empty TurnID skips the overlay, but the
+// cursor still needs a valid baseline for the stream's open turn.
 func (s *Store) Snapshot(ctx context.Context, scope preview.Scope) (Snapshot, error) {
 	if err := scope.ConversationID.ValidatePrefix(id.PrefixConversation); err != nil {
 		return Snapshot{}, err
@@ -65,7 +65,16 @@ func (s *Store) Snapshot(ctx context.Context, scope preview.Scope) (Snapshot, er
 
 	last := tail.Val()[0]
 	result := Snapshot{Cursor: last.ID}
-	if draft == nil || last.Values["open"] != "1" || last.Values["turn"] != scope.TurnID.String() {
+	if last.Values["open"] != "1" {
+		return result, nil
+	}
+	if draft == nil || last.Values["turn"] != scope.TurnID.String() {
+		// Saved state may have moved on while Redis missed the terminal
+		// events. Check only the generation of the turn Read will follow.
+		ok, err := s.hasOpenDraft(ctx, scope.ConversationID, last)
+		if err != nil || !ok {
+			return Snapshot{}, err
+		}
 		return result, nil
 	}
 	fields := draft.Val()
@@ -178,17 +187,12 @@ func (s *Store) replay(ctx context.Context, conversation id.ID, after string) (B
 	// A quiet model can outlive its draft. A terminal frame no longer
 	// requires a draft and remains replayable after matching cleanup.
 	if last.Values["open"] == "1" {
-		turn, _ := last.Values["turn"].(string)
-		scope := preview.Scope{ConversationID: conversation, TurnID: id.ID(turn)}
-		if scope.TurnID.ValidatePrefix(id.PrefixTurn) != nil {
-			return Batch{Reset: true}, nil
-		}
-		gen, err := s.client.HGet(ctx, draftKey(scope), "gen").Result()
-		if errors.Is(err, redis.Nil) || err == nil && gen != last.Values["gen"] {
-			return Batch{Reset: true}, nil
-		}
+		ok, err := s.hasOpenDraft(ctx, conversation, last)
 		if err != nil {
 			return Batch{}, err
+		}
+		if !ok {
+			return Batch{Reset: true}, nil
 		}
 	}
 
@@ -205,6 +209,25 @@ func (s *Store) replay(ctx context.Context, conversation id.ID, after string) (B
 		after = entry.ID
 	}
 	return batch, nil
+}
+
+// hasOpenDraft checks the generation named by an open stream tail without
+// loading another turn's text. A missing or replaced draft invalidates
+// the cursor. Redis failures propagate to the caller.
+func (s *Store) hasOpenDraft(ctx context.Context, conversation id.ID, last redis.XMessage) (bool, error) {
+	turn, _ := last.Values["turn"].(string)
+	scope := preview.Scope{ConversationID: conversation, TurnID: id.ID(turn)}
+	if scope.TurnID.ValidatePrefix(id.PrefixTurn) != nil {
+		return false, nil
+	}
+	gen, err := s.client.HGet(ctx, draftKey(scope), "gen").Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return gen == last.Values["gen"], nil
 }
 
 // validCursor accepts only explicit Redis stream IDs. Special Redis range

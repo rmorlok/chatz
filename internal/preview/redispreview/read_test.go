@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rmorlok/chatz/internal/id"
+	"github.com/rmorlok/chatz/internal/preview"
 )
 
 // TestIndependentReaders checks that both waiting viewers receive the
@@ -134,6 +135,7 @@ func TestDraftBaselineChanged(t *testing.T) {
 	require.NoError(t, store.Publish(ctx, segment.Status("working")))
 	before, err := store.Snapshot(ctx, segment.Scope)
 	require.NoError(t, err)
+	require.NotNil(t, before.Draft)
 
 	// A replacement starts on the same message while the viewer is away.
 	segment.GenerationID = id.New(id.PrefixResponse)
@@ -145,6 +147,20 @@ func TestDraftBaselineChanged(t *testing.T) {
 	require.NotNil(t, after.Draft)
 	require.Equal(t, "new", after.Draft.Text)
 
+	// Saved state may already show no turn or a different one. Both
+	// viewers can follow a healthy stream without seeing this draft.
+	other := segment.Scope
+	other.TurnID = id.New(id.PrefixTurn)
+	requireCursorOnly := func(cursor string) {
+		t.Helper()
+		for _, scope := range []preview.Scope{{ConversationID: conversation}, other} {
+			snapshot, err := store.Snapshot(ctx, scope)
+			require.NoError(t, err)
+			require.Equal(t, Snapshot{Cursor: cursor}, snapshot, "requested turn %q", scope.TurnID)
+		}
+	}
+	requireCursorOnly(after.Cursor)
+
 	// Let only the draft expire. The stream can no longer prove that
 	// the viewer's provisional text is still current.
 	key := draftKey(segment.Scope)
@@ -154,10 +170,27 @@ func TestDraftBaselineChanged(t *testing.T) {
 		return err == nil && n == 0
 	}, time.Second, 10*time.Millisecond)
 	requireReset(t, store, conversation, after.Cursor)
+
 	// The missing draft has no resumable baseline. A reconnect should
 	// wait for a newer snapshot instead of requesting this cursor again.
+	requireCursorOnly("")
 	expired, err := store.Snapshot(ctx, segment.Scope)
 	require.NoError(t, err)
 	require.Empty(t, expired.Cursor)
 	require.Nil(t, expired.Draft)
+
+	// A stale generation at the same key cannot restore the cursor.
+	require.NoError(t, store.client.HSet(ctx, key, "gen", before.Draft.GenerationID.String()).Err())
+	requireReset(t, store, conversation, after.Cursor)
+	requireCursorOnly("")
+
+	// Once the terminal hint arrives, replay no longer needs a draft.
+	require.NoError(t, store.Publish(ctx, segment.RunFinished(false)))
+	finished, err := store.Snapshot(ctx, segment.Scope)
+	require.NoError(t, err)
+	require.NotEmpty(t, finished.Cursor)
+	requireCursorOnly(finished.Cursor)
+	batch, err := store.Read(ctx, conversation, finished.Cursor, 0)
+	require.NoError(t, err)
+	require.False(t, batch.Reset)
 }
