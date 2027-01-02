@@ -27,8 +27,9 @@ The [assistant-ui adapter](src/chat/Chat.tsx) projects the
 [conversation API](../docs/conversation-api.md) into a thread. Only an
 explicit send creates work. **Retry send** reuses the original keys and
 payload if delivery is uncertain. Client and message IDs reconcile the local
-bubble with queued and saved text. You can type a follow-up while the first
-send creates the chat. The editor keeps that text when the chat gets its URL.
+bubble with queued and saved text. You can [keep typing a follow-up](../docs/images/chat-follow-up.png)
+while the new chat gets its URL and loads its first snapshot. The editor keeps
+focus, and **Send** becomes available when the chat confirms your first prompt.
 If a session check fails, the workspace stays hidden. **Try again** restores
 unsent text and retry keys from memory only after confirming the same account.
 Signing out, switching accounts, navigating away or reloading discards unsent edits.

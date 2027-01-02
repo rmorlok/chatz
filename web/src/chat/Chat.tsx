@@ -82,11 +82,18 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
   const { detail, refresh } = view
   const { echo, sending, send, retry, dismiss } = useSend(detail, csrf, refresh, refreshList, onUnauthorized, composition)
   const messages = useMessages(detail, echo)
+  // Assigning the new chat its URL starts the first snapshot read. Keep
+  // the local bubble and focused editor mounted through that read. Other
+  // routes and failed access checks still need the full loading or error view.
+  const localReceipt = !!echo?.messageId && echo.target?.id === id && !branchId
+  const unavailable = !!view.error && !view.reconnecting
+  const showLoadState = !!id && !detail && (!localReceipt || unavailable)
+  const archived = !!detail?.conversation.archivedAt
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages, convertMessage,
-    isDisabled: !!detail?.conversation.archivedAt || (!!id && !detail),
-    // Keep the composer available for follow-ups during a remote turn.
-    // An outstanding HTTP send must settle before the next explicit send.
+    isDisabled: archived || showLoadState,
+    // The echo blocks another send until the snapshot confirms the prompt
+    // and supplies the branch head. Typing a follow-up stays enabled.
     isRunning: false,
     isSendDisabled: sending || !!echo,
     onNew: async message => {
@@ -103,7 +110,7 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
     }
   }, [composition, runtime])
   const [editing, setEditing] = useState<Summary>()
-  const archived = !!detail?.conversation.archivedAt
+  const retryLoad = !detail && view.error && <button className="subtle" onClick={refresh}>Try again</button>
   const empty = !messages.length && (!id || !!detail) && !archived
   const state = view.liveStatus || detail?.turn?.state
   const busy = state === 'running' || state === 'working' || state === 'stopping'
@@ -120,9 +127,9 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
       </header>
       {editing && <Rename chat={editing} csrf={csrf} close={() => setEditing(undefined)}
         refresh={() => { refresh(); refreshList() }} onUnauthorized={onUnauthorized} />}
-      {id && !detail ? <div className="load-state" role="status">
+      {showLoadState ? <div className="load-state" role="status">
         {view.error || 'Loading chat…'}
-        {view.error && <button className="subtle" onClick={refresh}>Try again</button>}
+        {retryLoad}
       </div> : <>
         {!empty && <ThreadPrimitive.Viewport className="transcript" scrollToBottomOnRunStart={false}>
           <div className="thread-body">
@@ -153,7 +160,7 @@ export default function Chat({ id, branchId, csrf, refreshList, onUnauthorized, 
             <img alt="" src={illustration} width="144" height="126" />
             <h2>What’s on your mind?</h2>
           </div>}
-          {view.error && <p role="alert">{view.error}</p>}
+          {view.error && <p role="alert">{view.error} {retryLoad}</p>}
           {echo?.error && <div className="send-error" role="alert">{echo.error}
             {!echo.editable && <button className="subtle" onClick={retry}>Retry send</button>}
             <button className="subtle" onClick={() => {

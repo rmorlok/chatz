@@ -105,32 +105,89 @@ test('a follow-up typed during the first send survives navigation to the new cha
     } })
   }, { times: 1 })
 
+  // Pause the first snapshot separately so keystrokes land on both sides
+  // of the URL change regardless of the speed of the test server.
+  const path = '/api/conversations/' + chat.detail.conversation.id
+  let release!: () => void
+  const loading = new Promise<void>(resolve => { release = resolve })
+  await page.route(path, async route => {
+    await loading
+    return route.continue()
+  }, { times: 1 })
+
   await page.goto('/chat')
   const editor = page.getByRole('textbox', { name: 'Message' })
-  const followUp = '  Friday works.\nWhat about you? '
+  const send = page.getByRole('button', { name: 'Send message' })
+  const bubble = page.getByRole('main').getByText(prompt.content, { exact: true })
   await editor.fill(prompt.content)
   const posted = page.waitForRequest('**/messages')
-  await page.getByRole('button', { name: 'Send message' }).click()
+  await send.click()
   try {
     await posted
     await expect(page.getByText('Sending…', { exact: true })).toBeVisible()
-    await expect(page.getByRole('main').getByText(prompt.content, { exact: true })).toHaveCount(1)
-    await editor.fill(followUp)
+    await expect(bubble).toHaveCount(1)
+    await editor.focus()
+    await page.keyboard.type('  Friday works.')
+
+    // Keyboard input follows browser focus. Never refocus the editor to
+    // hide a remount while the new chat loads its saved history.
+    const snapshot = page.waitForRequest(path)
+    accept()
+    await snapshot
+    await expect(page).toHaveURL('/chat/' + chat.detail.conversation.id)
+    await expect(bubble).toBeVisible()
+    await expect(editor).toBeFocused()
+    await expect(send).toBeDisabled()
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.type('What about ')
+    await expect(editor).toHaveValue('  Friday works.\nWhat about ')
   } finally {
     accept()
+    release()
   }
 
-  // Hydrating the saved transcript must carry over the exact text without
-  // posting it. Any second send would reach the upstream after the one-shot route.
-  await expect(page).toHaveURL('/chat/' + chat.detail.conversation.id)
+  // Hydration must keep focus and the full draft. Any unintended send
+  // would reach the upstream after the one-shot receipt above.
   await expect(page.getByText('Meet on', { exact: true })).toBeVisible()
-  await expect(editor).toHaveValue(followUp)
+  await expect(editor).toBeFocused()
+  await page.keyboard.type('you? ')
+  await expect(editor).toHaveValue('  Friday works.\nWhat about you? ')
+  await expect(send).toBeEnabled()
+  await expect(bubble).toHaveCount(1)
   expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain('Friday works')
 
   // An explicit New chat still gets a fresh editor.
   await page.getByRole('link', { name: 'New chat' }).click()
   await expect(editor).toHaveValue('')
   expect(chat.writes).toEqual(['/api/conversations'])
+})
+
+test('only a recoverable first read keeps the local prompt and editor visible', async ({ page, chat }) => {
+  // Accept the first prompt, then simulate a temporary outage on the new chat's first read.
+  const prompt = chat.detail.messages[0]!
+  await page.route('**/messages', route => route.fulfill({ status: 202, json: {
+    commandId: 'cmd_7Ks9mPqR2xvN3bXY', commandSeq: '1', messageId: prompt.id,
+  } }))
+  const path = '/api/conversations/' + chat.detail.conversation.id
+  await page.route(path, route => route.fulfill({ status: 503 }))
+  await page.goto('/chat')
+  const editor = page.getByRole('textbox', { name: 'Message' })
+  const bubble = page.getByRole('main').getByText(prompt.content, { exact: true })
+  await editor.fill(prompt.content)
+  await editor.press('Enter')
+
+  // A retryable snapshot failure still allows editing, with sending blocked.
+  await expect(page.getByRole('alert')).toContainText('Trying again')
+  await expect(bubble).toBeVisible()
+  await editor.fill('A follow-up')
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled()
+
+  // A definitive failure on retry must hide the local content and controls.
+  await page.route(path, route => route.fulfill({ status: 404 }))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('This conversation is unavailable.')).toBeVisible()
+  await expect(bubble).toHaveCount(0)
+  await expect(editor).toHaveCount(0)
 })
 
 /** Fail just the passive check and verify private text stays hidden until a session is confirmed. */
