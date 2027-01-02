@@ -1,4 +1,4 @@
-/** A sidebar row. Its unread change may belong to a different branch from the last selection. */
+/** A sidebar row. Saved activity, unread work and the default URL can each point to different branches. */
 export type Summary = {
   id: string
   title: string
@@ -7,6 +7,7 @@ export type Summary = {
   archivedAt: string | null
   revision: string
   lastBranchId: string
+  lastActiveBranchId: string | null
   status: string
   unread: boolean
   unreadBranchId: string | null

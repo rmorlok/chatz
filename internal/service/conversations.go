@@ -121,19 +121,20 @@ func (a conversationAPI) create(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"conversationId": created.ConversationID, "branchId": created.BranchID})
 }
 
-// conversationSummary includes the saved status and a link to the branch
-// with the most recent unseen change, regardless of the selected branch.
+// conversationSummary keeps sidebar destinations separate from the saved
+// selection so a read retry branch stays reachable without moving other tabs.
 type conversationSummary struct {
-	ID             id.ID      `json:"id"`
-	Title          string     `json:"title"`
-	TitleSource    string     `json:"titleSource"`
-	LastActivityAt time.Time  `json:"lastActivityAt"`
-	ArchivedAt     *time.Time `json:"archivedAt"`
-	Revision       int64      `json:"revision,string"`
-	LastBranchID   id.ID      `json:"lastBranchId"`
-	Status         string     `json:"status"`
-	Unread         bool       `json:"unread"`
-	UnreadBranchID *id.ID     `json:"unreadBranchId"`
+	ID                 id.ID      `json:"id"`
+	Title              string     `json:"title"`
+	TitleSource        string     `json:"titleSource"`
+	LastActivityAt     time.Time  `json:"lastActivityAt"`
+	ArchivedAt         *time.Time `json:"archivedAt"`
+	Revision           int64      `json:"revision,string"`
+	LastBranchID       id.ID      `json:"lastBranchId"`
+	LastActiveBranchID *id.ID     `json:"lastActiveBranchId"`
+	Status             string     `json:"status"`
+	Unread             bool       `json:"unread"`
+	UnreadBranchID     *id.ID     `json:"unreadBranchId"`
 }
 
 // summarizeConversation gives the sidebar and the detail view the same
@@ -143,7 +144,8 @@ func summarizeConversation(item database.Conversation) conversationSummary {
 		ID: item.ID, Title: item.Title, TitleSource: item.TitleSource,
 		LastActivityAt: item.LastActivityAt, ArchivedAt: item.ArchivedAt,
 		Revision: item.Revision, LastBranchID: item.LastBranchID,
-		Status: item.Status, Unread: !item.UnreadBranchID.IsNil(),
+		LastActiveBranchID: optionalID(item.LastActiveBranchID),
+		Status:             item.Status, Unread: !item.UnreadBranchID.IsNil(),
 		UnreadBranchID: optionalID(item.UnreadBranchID),
 	}
 }

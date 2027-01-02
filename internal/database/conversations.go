@@ -54,18 +54,19 @@ type CreatedConversation struct {
 // Conversation carries durable chat metadata. List and Snapshot also
 // project progress and unread changes across all branches.
 type Conversation struct {
-	ID             id.ID
-	Title          string
-	TitleSource    string
-	LastActivityAt time.Time
-	ArchivedAt     *time.Time
-	Revision       int64
-	CommandSeq     int64
-	EventSeq       int64
-	ExecutionEpoch int64
-	LastBranchID   id.ID
-	Status         string // Active work takes precedence over a previous outcome.
-	UnreadBranchID id.ID  // Most recently changed unseen branch, or nil if all are seen.
+	ID                 id.ID
+	Title              string
+	TitleSource        string
+	LastActivityAt     time.Time
+	ArchivedAt         *time.Time
+	Revision           int64
+	CommandSeq         int64
+	EventSeq           int64
+	ExecutionEpoch     int64
+	LastBranchID       id.ID  // Saved preference for a URL with no explicit branch.
+	Status             string // Active work takes precedence over a previous outcome.
+	UnreadBranchID     id.ID  // Most recently changed unseen branch, or nil if all are seen.
+	LastActiveBranchID id.ID  // Latest saved branch activity, independent of read markers.
 }
 
 type ConversationCursor struct {
@@ -176,6 +177,8 @@ const conversationSource = `
 
 // conversationSummaries adds the same projections to the list and detail
 // queries. A queued send or retry is visible before a worker processes it.
+// Use the conversation-wide sequence for activity ordering. Reading a
+// branch clears its unread marker but never moves it down this ordering.
 // These reads stay out of the lock query used for writes.
 const conversationSummaries = conversationColumns + `,
 	COALESCE(
@@ -190,6 +193,9 @@ const conversationSummaries = conversationColumns + `,
 	 LEFT JOIN branch_views bv ON bv.conversation_id = b.conversation_id AND bv.branch_id = b.id
 	   AND bv.user_id = c.owner_id
 	 WHERE b.conversation_id = c.id AND b.last_event_seq > COALESCE(bv.seen_through, 0)
+	 ORDER BY b.last_event_seq DESC, b.id DESC LIMIT 1),
+	(SELECT b.id FROM branches b
+	 WHERE b.conversation_id = c.id AND b.last_event_seq > 0
 	 ORDER BY b.last_event_seq DESC, b.id DESC LIMIT 1)` + conversationSource
 
 // fields lists the stored columns shared by reads and locked mutations.
@@ -200,7 +206,7 @@ func (c *Conversation) fields() []any {
 
 // summaryFields includes the derived columns from conversationSummaries.
 func (c *Conversation) summaryFields() []any {
-	return append(c.fields(), &c.Status, &c.UnreadBranchID)
+	return append(c.fields(), &c.Status, &c.UnreadBranchID, &c.LastActiveBranchID)
 }
 
 // List uses a strict tuple bound, including when multiple writes share a

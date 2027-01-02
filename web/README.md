@@ -42,6 +42,11 @@ still the latest message and only a preview was lost, the new turn can use the
 same branch. **Retry queued** means the worker has yet to start that turn.
 If the request times out, select **Retry** again to recover the same receipt.
 
+To resume the chat later, open it from the sidebar. Unread branches come
+first. Once you're caught up, the sidebar opens the branch with the latest
+activity, including follow-ups to a retried answer. Other tabs and saved
+links keep their original selection.
+
 Each tab loads a snapshot before attaching its own SSE reader. If text arrives
 while the viewer is loading a new turn, it holds those frames and applies only
 the suffix missing from the snapshot. A gap invalidates the draft and Redis

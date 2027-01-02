@@ -102,8 +102,8 @@ test('Retry after an interrupted answer opens a fork only in the initiating tab'
   const nextTurn = 'trn_Yu7V1Q3yRg56Wm8T'
   const answer = { ...messages[1]!, originBranchId: fork, id: 'msg_Yu7V1Q3yRg56Wm8T',
     content: 'Monday at 10 works.', disposition: 'complete', turnId: nextTurn }
-  await page.route('/api/conversations/' + conversation.id + '?branch=' + fork, route => route.fulfill({ json: {
-    ...chat.detail, branchId: fork, conversation: { ...conversation, status: 'complete' },
+  await context.route('/api/conversations/' + conversation.id + '?branch=' + fork, route => route.fulfill({ json: {
+    ...chat.detail, branchId: fork,
     branches: [...branches, { ...branches[0]!, id: fork, headMessageId: answer.id }],
     messages: [messages[0], answer], turn: { ...turn, id: nextTurn, branchId: fork, state: 'complete' },
   } }))
@@ -119,6 +119,9 @@ test('Retry after an interrupted answer opens a fork only in the initiating tab'
   await page.route('/api/conversations/' + conversation.id + '/turns/' + turn!.id + '/retry', route => {
     attempts.push(route.request())
     if (attempts.length === 1) return route.fulfill({ status: 503 })
+    // The fork now has the latest saved activity and no unread changes.
+    conversation.lastActiveBranchId = fork
+    conversation.status = 'complete'
     return route.fulfill({ status: 202, json: {
       commandId: 'cmd_Yu7V1Q3yRg56Wm8T', commandSeq: '2', branchId: fork, turnId: nextTurn,
     } })
@@ -164,6 +167,15 @@ test('Retry after an interrupted answer opens a fork only in the initiating tab'
   await other.reload()
   await expect(other).toHaveURL(original)
   await expect(other.getByText(messages[1]!.content)).toBeVisible()
+
+  // A fresh tab has no retry URL in its history. The sidebar must still
+  // reopen the read fork without switching the original tab to that branch.
+  const fresh = await context.newPage()
+  await fresh.goto('/chat')
+  await fresh.getByRole('link', { name: conversation.title }).click()
+  await expect(fresh).toHaveURL(original + '?branch=' + fork)
+  await expect(fresh.getByRole('main').getByText(answer.content)).toBeVisible()
+  await expect(other).toHaveURL(original)
   expect(chat.writes).toEqual([])
 })
 
@@ -441,6 +453,8 @@ test('pages history, opens only the unread branch and renames from its saved rev
   conversation.unreadBranchId = branchId
   conversation.unread = true
   conversation.lastBranchId = 'brn_Yu7V1Q3yRg56Wm8T'
+  // Unseen work outranks a more recently active branch that is already read.
+  conversation.lastActiveBranchId = conversation.lastBranchId
   branches[0]!.seenThrough = '0'
   branches.push({ ...branches[0]!, id: conversation.lastBranchId })
   const seen: unknown[] = []

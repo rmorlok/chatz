@@ -145,6 +145,10 @@ selections unchanged.
   `unread` is true if any branch has unseen saved changes.
   `unreadBranchId` links to the most recently changed unseen branch
   and is null when all have been seen.
+  `lastActiveBranchId` identifies the branch with the latest saved event
+  even after that event has been read. It is null before the first event.
+  The sidebar opens `unreadBranchId` first, then `lastActiveBranchId`,
+  falling back to the saved preference in `lastBranchId`.
 - `GET /api/conversations/{id}` resumes the saved branch. Add `?branch={branchId}`
   for a specific tab without changing the saved selection. The response contains
   the `conversation` summary, selected `branchId`, all `branches`, the selected

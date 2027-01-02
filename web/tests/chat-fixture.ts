@@ -16,7 +16,7 @@ export function runningDetail(): Detail {
     conversation: {
       id: conversationId, title: 'Planning our next meeting', titleSource: 'prompt', status: 'running',
       revision: '1', lastActivityAt: now, archivedAt: null, lastBranchId: branchId,
-      unread: false, unreadBranchId: null,
+      lastActiveBranchId: branchId, unread: false, unreadBranchId: null,
     },
     branchId, through, streamCursor: '103-0',
     branches: [{ id: branchId, headMessageId: promptId, revision: '1', lastEventSeq: through, seenThrough: through }],

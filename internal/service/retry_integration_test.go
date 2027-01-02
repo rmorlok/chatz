@@ -20,7 +20,14 @@ func startRetrySource(t *testing.T, f conversationFixture) database.TurnPlan {
 	require.NoError(t, err)
 	path := chats + "/" + chat.ConversationID.String() + "/messages"
 	f.alice.request("POST", path, "send", sendBody(chat.BranchID, "private question"), 202)
-	state, err := f.store.Reconcile(ctx, chat.ConversationID, nil)
+	return admitRetryCommand(t, f, chat.ConversationID)
+}
+
+// admitRetryCommand drives a queued send or retry through worker admission.
+func admitRetryCommand(t *testing.T, f conversationFixture, conversation id.ID) database.TurnPlan {
+	t.Helper()
+	ctx := t.Context()
+	state, err := f.store.Reconcile(ctx, conversation, nil)
 	require.NoError(t, err)
 	require.NotNil(t, state.Next)
 	started, err := f.store.StartTurn(ctx, *state.Next)
@@ -84,12 +91,7 @@ func TestRetryTurnReceipt(t *testing.T) {
 	require.Equal(t, "private answer", original.Messages[1].Content)
 
 	// Admission changes the status without appending a second prompt.
-	state, err := f.store.Reconcile(ctx, s.ConversationID, nil)
-	require.NoError(t, err)
-	require.NotNil(t, state.Next)
-	started, err := f.store.StartTurn(ctx, *state.Next)
-	require.NoError(t, err)
-	require.True(t, started)
+	admitRetryCommand(t, f, s.ConversationID)
 	var running conversationDetail
 	alice.get(fork, &running)
 	require.False(t, running.RetryQueued)
@@ -98,6 +100,65 @@ func TestRetryTurnReceipt(t *testing.T) {
 	require.Equal(t, "running", running.Turn.State)
 	require.Equal(t, waiting.Messages, running.Messages)
 	require.JSONEq(t, result, alice.request("POST", retry, "retry", "", 202))
+}
+
+// TestRetryTurnResume keeps a read fork discoverable from the conversation
+// list without redirecting a tab that still uses the original URL.
+func TestRetryTurnResume(t *testing.T) {
+	f := newConversationFixture(t)
+	ctx, alice := t.Context(), f.alice
+	// Finish each turn as the worker would, advancing its branch's saved version.
+	finish := func(plan database.TurnPlan, answer string) {
+		t.Helper()
+		_, err := f.store.SaveAssistant(ctx, plan.Segment, answer)
+		require.NoError(t, err)
+		settled, err := f.store.SettleTurn(ctx, plan.Segment, plan.Through, "")
+		require.NoError(t, err)
+		require.Equal(t, "complete", settled.State)
+	}
+
+	// Retry a saved answer and continue the exchange on the fork.
+	source := startRetrySource(t, f)
+	finish(source, "original")
+	s := source.Segment
+	path := chats + "/" + s.ConversationID.String()
+	alice.request("POST", path+"/turns/"+s.TurnID.String()+"/retry", "retry", "", 202)
+	retry := admitRetryCommand(t, f, s.ConversationID)
+	finish(retry, "replacement")
+	fork := retry.Segment.BranchID
+	require.NotEqual(t, s.BranchID, fork)
+	body := fmt.Sprintf(`{"branchId":"%s","expectedHeadId":"%s","clientMessageId":"next","text":"follow-up"}`,
+		fork, retry.Segment.MessageID)
+	alice.request("POST", path+"/messages", "follow-up", body, 202)
+	finish(admitRetryCommand(t, f, s.ConversationID), "later answer")
+
+	// Acknowledge the original last. Read order must not change activity order.
+	var latest conversationDetail
+	alice.get(path+"?branch="+fork.String(), &latest)
+	for _, branch := range []id.ID{fork, s.BranchID} {
+		alice.request("POST", path+"/seen", "", seenBody(branch, fmt.Sprint(latest.Through)), 200)
+	}
+	var page struct{ Conversations []conversationSummary }
+	alice.get(chats, &page)
+	require.Len(t, page.Conversations, 1)
+	row := page.Conversations[0]
+	require.False(t, row.Unread)
+	require.Nil(t, row.UnreadBranchID)
+	require.Equal(t, s.BranchID, row.LastBranchID)
+	require.Equal(t, &fork, row.LastActiveBranchID)
+
+	// Following the list destination restores both answers. The unqualified
+	// URL still serves the original answer to its existing viewers.
+	var resumed, original conversationDetail
+	alice.get(path+"?branch="+row.LastActiveBranchID.String(), &resumed)
+	require.Len(t, resumed.Messages, 4)
+	require.Equal(t, "replacement", resumed.Messages[1].Content)
+	require.Equal(t, "follow-up", resumed.Messages[2].Content)
+	require.Equal(t, "later answer", resumed.Messages[3].Content)
+	alice.get(path, &original)
+	require.Equal(t, s.BranchID, original.BranchID)
+	require.Len(t, original.Messages, 2)
+	require.Equal(t, "original", original.Messages[1].Content)
 }
 
 // TestRetryTurnAccess checks authentication, command validation and the

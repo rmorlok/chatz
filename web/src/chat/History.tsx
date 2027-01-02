@@ -77,7 +77,7 @@ export function useHistory(archived: boolean, onUnauthorized: () => void) {
   return { items, loading, error, more, refresh, loadMore: () => load(true) }
 }
 
-/** The list links directly to the most recently updated unseen branch. */
+/** Open unread work first. Once caught up, resume the most recently active branch. */
 export function History({ history, archived = false }: {
   history: ReturnType<typeof useHistory>, archived?: boolean
 }) {
@@ -87,7 +87,11 @@ export function History({ history, archived = false }: {
       const working = ['running', 'stopping'].includes(row.status)
       const waiting = ['queued', 'waiting'].includes(row.status)
       const status = working ? 'Working' : waiting ? 'Waiting' : row.unread ? 'Unread' : ''
-      const branch = row.unreadBranchId ? '?branch=' + encodeURIComponent(row.unreadBranchId) : ''
+      // Keep the plain URL when it already opens the latest branch. A
+      // retry fork needs an explicit link even after its answer was read.
+      const resume = row.lastActiveBranchId === row.lastBranchId ? null : row.lastActiveBranchId
+      const target = row.unreadBranchId ?? resume
+      const branch = target ? '?branch=' + encodeURIComponent(target) : ''
       return <Link key={row.id} to={'/chat/' + row.id + branch} className="history-row"
         aria-current={selected === row.id ? 'page' : undefined} title={row.title || 'New chat'}>
         <span className="history-title">{row.title || 'New chat'}</span>
