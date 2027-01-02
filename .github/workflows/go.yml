@@ -21,6 +21,13 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 3s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+        ports:
+          - 6379
+        options: >-
+          --health-cmd "redis-cli ping | grep -qx PONG"
+          --health-interval 3s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -30,6 +37,7 @@ jobs:
         env:
           CHATZ_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
           CHATZ_TEST_POSTGRES_PASSWORD: postgres-ci
+          CHATZ_TEST_REDIS_ADDRESS: 127.0.0.1:${{ job.services.redis.ports[6379] }}
         run: ./scripts/check-go.sh
       - name: Verify generated database mocks
         run: |

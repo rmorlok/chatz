@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"go.temporal.io/sdk/activity"
@@ -35,6 +36,19 @@ type generateResult struct {
 	MessageID id.ID `json:",omitempty"`
 }
 
+// attemptPublisher lets the transport reject a delayed start from a
+// timed-out attempt, even if the provider opens its stream after a retry.
+type attemptPublisher struct {
+	preview.Publisher
+	order string
+}
+
+// Publish adds the server's attempt order to internal routing data.
+func (p attemptPublisher) Publish(ctx context.Context, u preview.Update) error {
+	u.AttemptOrder = p.order
+	return p.Publisher.Publish(ctx, u)
+}
+
 // Generate runs one attempt. Temporal delivers cancellation in heartbeat
 // responses, so waiting for the first token to start beating could leave a
 // blocked provider running until timeout. Send no heartbeat details.
@@ -64,7 +78,17 @@ func (a *activities) Generate(ctx context.Context, req generateRequest) (result 
 			err = temporal.NewApplicationError("model unavailable", "ModelUnavailable")
 		}
 	}()
-	return a.generate(ctx, req)
+	// Activities share a worker, but each stream needs its own ordering
+	// hint. Keep the original publisher unchanged for concurrent turns.
+	attempt := *a
+	if a.publisher != nil {
+		// Retries can share a timestamp. Fixed widths make string order
+		// match schedule order and then the server's retry count.
+		info := activity.GetInfo(ctx)
+		order := fmt.Sprintf("%020d-%010d", info.ScheduledTime.UnixNano(), info.Attempt)
+		attempt.publisher = attemptPublisher{a.publisher, order}
+	}
+	return attempt.generate(ctx, req)
 }
 
 // generate checks the reservation, streams one answer and commits only

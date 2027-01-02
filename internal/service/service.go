@@ -18,6 +18,8 @@ import (
 	"github.com/rmorlok/chatz/internal/config"
 	"github.com/rmorlok/chatz/internal/coordinator"
 	"github.com/rmorlok/chatz/internal/database"
+	"github.com/rmorlok/chatz/internal/preview"
+	"github.com/rmorlok/chatz/internal/preview/redispreview"
 	"github.com/rmorlok/chatz/internal/relay"
 )
 
@@ -44,6 +46,8 @@ func newEndpoint(name string, addr config.Value, handler http.Handler) endpoint 
 	}}
 }
 
+// Run starts the configured roles and keeps their clients open until the
+// listeners and worker tasks stop. Startup errors unwind partial setup.
 func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func() time.Time) error {
 	var accounts *database.Accounts
 	var conversations *database.Conversations
@@ -84,7 +88,13 @@ func Run(ctx context.Context, cfg config.Settings, logger *slog.Logger, now func
 		defer clients.close()
 		endpoints = append(endpoints, newEndpoint("worker-health", cfg.Worker.HealthAddress, probes(&ready, clients)))
 		if conversations != nil && clients.temporal != nil {
-			poller, failed := coordinator.NewWorker(clients.temporal, conversations)
+			// Leave the publisher nil only when Redis is unconfigured. Even
+			// after a failed startup ping the pool can recover during a turn.
+			var publisher preview.Publisher
+			if clients.redis != nil {
+				publisher = redispreview.New(clients.redis)
+			}
+			poller, failed := coordinator.NewWorker(clients.temporal, conversations, publisher)
 			tasks = &workerTasks{
 				startPoller:  poller.Start,
 				stopPoller:   poller.Stop,

@@ -125,6 +125,18 @@ func TestModelFailure(t *testing.T) {
 				events = append(events, "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "REFRESH")
 			}
 			require.Equal(t, append(events, tc.terminal, "REFRESH"), sink.events)
+
+			// Redis uses schedule time and retry count to reject delayed
+			// writers. The order stays fixed until a new attempt starts.
+			require.Len(t, sink.drafts, tc.calls*2)
+			for i := 0; i < len(sink.drafts); i += 2 {
+				order := sink.drafts[i].AttemptOrder
+				require.NotEmpty(t, order)
+				require.Equal(t, order, sink.drafts[i+1].AttemptOrder)
+				if i > 0 {
+					require.Greater(t, order, sink.drafts[i-1].AttemptOrder)
+				}
+			}
 		})
 	}
 }
