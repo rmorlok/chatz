@@ -51,6 +51,8 @@ type CreatedConversation struct {
 	BranchID       id.ID
 }
 
+// Conversation carries durable chat metadata. List and Snapshot also
+// project progress and unread changes across all branches.
 type Conversation struct {
 	ID             id.ID
 	Title          string
@@ -62,6 +64,8 @@ type Conversation struct {
 	EventSeq       int64
 	ExecutionEpoch int64
 	LastBranchID   id.ID
+	Status         string // Active work takes precedence over a previous outcome.
+	UnreadBranchID id.ID  // Most recently changed unseen branch, or nil if all are seen.
 }
 
 type ConversationCursor struct {
@@ -160,17 +164,42 @@ func (c *Conversations) Create(ctx context.Context, owner id.ID, key, title stri
 	return result, nil
 }
 
-const liveConversations = `
+const conversationColumns = `
 	SELECT c.id, c.title, c.title_source, c.last_activity_at, c.archived_at,
-	       c.revision, c.command_seq, c.event_seq, c.execution_epoch, v.last_branch_id
+	       c.revision, c.command_seq, c.event_seq, c.execution_epoch, v.last_branch_id`
+
+const conversationSource = `
 	FROM conversations c
 	JOIN users u ON u.id = c.owner_id
 	JOIN conversation_views v ON v.user_id = c.owner_id AND v.conversation_id = c.id
 	WHERE c.owner_id = $1 AND u.disabled_at IS NULL AND c.deleted_at IS NULL`
 
+// conversationSummaries adds the same projections to the list and detail
+// queries. A queued send is visible even before a worker processes it.
+// These reads stay out of the lock query used for writes.
+const conversationSummaries = conversationColumns + `,
+	COALESCE(
+		CASE WHEN c.archived_at IS NOT NULL THEN 'archived' END,
+		(SELECT state FROM turns WHERE conversation_id = c.id AND state IN ('running', 'stopping')),
+		CASE WHEN EXISTS (SELECT FROM pending_inputs WHERE conversation_id = c.id AND disposition = 'queued')
+		     THEN 'queued' END,
+		(SELECT state FROM turns WHERE conversation_id = c.id ORDER BY started_at DESC, id DESC LIMIT 1),
+		'idle'),
+	(SELECT b.id FROM branches b
+	 LEFT JOIN branch_views bv ON bv.conversation_id = b.conversation_id AND bv.branch_id = b.id
+	   AND bv.user_id = c.owner_id
+	 WHERE b.conversation_id = c.id AND b.last_event_seq > COALESCE(bv.seen_through, 0)
+	 ORDER BY b.last_event_seq DESC, b.id DESC LIMIT 1)` + conversationSource
+
+// fields lists the stored columns shared by reads and locked mutations.
 func (c *Conversation) fields() []any {
 	return []any{&c.ID, &c.Title, &c.TitleSource, &c.LastActivityAt, &c.ArchivedAt, &c.Revision,
 		&c.CommandSeq, &c.EventSeq, &c.ExecutionEpoch, &c.LastBranchID}
+}
+
+// summaryFields includes the derived columns from conversationSummaries.
+func (c *Conversation) summaryFields() []any {
+	return append(c.fields(), &c.Status, &c.UnreadBranchID)
 }
 
 // List uses a strict tuple bound, including when multiple writes share a
@@ -179,7 +208,7 @@ func (c *Conversations) List(ctx context.Context, owner id.ID, archived bool, af
 	if owner.ValidatePrefix(id.PrefixUser) != nil || limit < 1 || limit > 100 {
 		return nil, nil, ErrInvalidConversation
 	}
-	query := liveConversations
+	query := conversationSummaries
 	if archived {
 		query += " AND c.archived_at IS NOT NULL"
 	} else {
@@ -205,7 +234,7 @@ func (c *Conversations) List(ctx context.Context, owner id.ID, archived bool, af
 			return page, &ConversationCursor{last.LastActivityAt, last.ID}, nil
 		}
 		var item Conversation
-		if err := rows.Scan(item.fields()...); err != nil {
+		if err := rows.Scan(item.summaryFields()...); err != nil {
 			return nil, nil, err
 		}
 		page = append(page, item)
@@ -213,12 +242,39 @@ func (c *Conversations) List(ctx context.Context, owner id.ID, archived bool, af
 	return page, nil, rows.Err()
 }
 
-// Lock only after the enabled owner in this transaction.
+// lockConversation locks a live chat after its enabled owner in this transaction.
 func lockConversation(ctx context.Context, tx DB, owner, conversation id.ID) (Conversation, error) {
 	var current Conversation
-	err := tx.QueryRowContext(ctx, liveConversations+" AND c.id = $2 FOR UPDATE OF c", owner, conversation).
+	err := tx.QueryRowContext(ctx, conversationColumns+conversationSource+" AND c.id = $2 FOR UPDATE OF c", owner, conversation).
 		Scan(current.fields()...)
 	return current, conversationError(err)
+}
+
+// StreamAccess checks that a live conversation still belongs to an enabled
+// owner. A subscriber compares the returned epoch with its initial value to
+// detect an archive and restore between checks. This read acknowledges no
+// messages and does not fetch the transcript.
+func (c *Conversations) StreamAccess(ctx context.Context, owner, conversation id.ID) (int64, error) {
+	if owner.ValidatePrefix(id.PrefixUser) != nil || conversation.ValidatePrefix(id.PrefixConversation) != nil {
+		return 0, ErrInvalidConversation
+	}
+	var epoch int64
+	var disabled, archived bool
+	err := c.db.QueryRowContext(ctx, `
+		SELECT c.execution_epoch, u.disabled_at IS NOT NULL, c.archived_at IS NOT NULL
+		FROM conversations c JOIN users u ON u.id = c.owner_id
+		WHERE c.owner_id = $1 AND c.id = $2 AND c.deleted_at IS NULL`, owner, conversation).
+		Scan(&epoch, &disabled, &archived)
+	if err != nil {
+		return 0, conversationError(err)
+	}
+	if disabled {
+		return 0, ErrAccessDenied
+	}
+	if archived {
+		return 0, ErrArchived
+	}
+	return epoch, nil
 }
 
 // withConversation locks a live conversation after the enabled owner.

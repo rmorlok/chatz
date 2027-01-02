@@ -84,7 +84,9 @@ branches at a time. Other conversations can progress independently. The
 With Redis configured, the worker publishes [live previews](previews.md)
 using its own Redis pool. Each update has a 100 ms deadline. If Redis is
 unconfigured or unavailable, the activity still buffers the answer and
-saves it on completion. Reload the conversation to see committed messages.
+saves it on completion. The API uses its own Redis pool to
+[serve snapshots and event streams](conversation-api.md#follow-live-answers).
+Shutdown detaches streams before closing that pool.
 
 When upgrading from the stub worker, stop the old pollers before starting
 the new ones. Both builds listen to the same task queue. The new worker

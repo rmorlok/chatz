@@ -226,7 +226,7 @@ Saving a segment and ending a turn are separate decisions. Check for unread comm
 4. Refresh saved state on completion and periodically while waiting so a lost terminal event cannot strand the UI. Recheck authorization on bounded heartbeats independently of chunk rate. Stop delivery on logout, revoked access, archive or deletion. Invalidate previews on visibility changes. Bound slow-reader queues and detach lagging readers.
 5. A client may see “Meet on ” before a disconnect, “Meet on Friday” after a successful resume, or just “Working” if Redis was cleared. In every case the saved answer replaces the preview on refresh.
 
-**API integration.** The existing [SSE guard](../../internal/auth/stream.go) checks the database on every write. Before enabling chat streaming, move revalidation to a bounded schedule independent of output, including when the model is silent. Check session and conversation access on attachment, honor known expiration deadlines, cancel on invalidation and fail closed on a failed check. Passive checks must leave idle expiry unchanged. Verify that splitting a response into more SSE writes produces no additional session queries.
+**API integration.** The [SSE guard](../../internal/auth/stream.go) revalidates the session and conversation every five seconds, independently of output. Check both on attachment, honor known expiration deadlines, cancel on invalidation and fail closed on a failed check. Passive checks leave idle expiry unchanged. The [query count test](../../internal/service/events_sql_test.go) verifies that splitting a response into more SSE writes produces no additional SQL queries.
 
 ### Schema-driven UI, later
 

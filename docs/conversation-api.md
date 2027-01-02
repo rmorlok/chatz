@@ -77,10 +77,9 @@ even if Temporal and the worker are offline.
 
 The message ID is reserved until the worker adds the message to the transcript.
 The first prompt can name an untitled chat. Manual titles take precedence.
-With the worker running, reload the conversation to see each admitted
-message and its completed scripted answer. Queued inputs and provisional
-text are absent from snapshots. The agent handles each message in its
-own turn. Steering within a turn is planned separately.
+Until admission, the snapshot includes the prompt in `queuedInputs`.
+Admission moves the same message ID to `messages`. The agent handles
+each message in its own turn. Steering within a turn is planned separately.
 
 If the head changed, reload the branch on `409`. A follow-up can still be
 accepted when the observed turn's answer directly follows the expected head.
@@ -107,15 +106,69 @@ Reusing a key for a different request in the same conversation returns `409`.
   `after` on the next request, keeping the same archive filter. A null cursor
   ends the list. Each summary includes `id`, `title`, `titleSource`,
   `lastActivityAt`, `archivedAt`, `revision` and `lastBranchId`.
+  `status` shows `archived`, an active `running` or `stopping` turn,
+  `queued` input, the latest terminal state or `idle`, in that order.
+  `unread` is true if any branch has unseen saved changes.
+  `unreadBranchId` links to the most recently changed unseen branch
+  and is null when all have been seen.
 - `GET /api/conversations/{id}` resumes the saved branch. Add `?branch={branchId}`
   for a specific tab without changing the saved selection. The response contains
   the `conversation` summary, selected `branchId`, all `branches`, the selected
-  `messages` from oldest to newest and the saved conversation version `through`.
-  All fields come from one database snapshot.
+  `messages` from oldest to newest, `queuedInputs`, `turn` and the saved
+  conversation version `through`. These come from one database snapshot.
 - Each branch has `id`, `headMessageId`, `revision`, `lastEventSeq` and
   `seenThrough`. An empty branch has a null head and an empty message list.
   Each message has `id`, `originBranchId`, `parentId`, `role`, `content`,
-  `disposition` and `createdAt`. The first message has a null parent.
+  `disposition`, `createdAt` and nullable `turnId` and `clientMessageId`.
+  The first message has a null parent.
+- `queuedInputs` lists the selected branch's pending sends in command
+  order. Each entry has `commandId`, `commandSeq`, `messageId`,
+  `clientMessageId`, `branchId`, nullable `targetTurnId`, `content` and
+  `createdAt`. Match a local echo by ID to avoid displaying it twice.
+- `turn` describes the selected branch's active or latest turn. It is
+  null until the first admission. Fields are `id`, `branchId`,
+  `inputHeadId`, `state`, optional safe failure `reason`, `startedAt`
+  and nullable `endedAt`. Terminal states are `complete`, `cancelled`,
+  `failed` and `interrupted`.
+
+## Follow live answers
+
+1. Load the snapshot first. A running turn may include a provisional
+   `draft` with `branchId`, `turnId`, `parentId`, `messageId`,
+   `generationId`, `text` and its own `streamCursor`. A saved message
+   always replaces the preview. The top-level `streamCursor` includes
+   subsequent status hints. Use that cursor to attach, including `0-0`
+   for a new stream. If absent, show saved state and poll with backoff.
+2. Open `GET /api/conversations/{id}/events?after={streamCursor}`
+   using a same-origin EventSource. Each tab reads independently. On
+   reconnect the browser's `Last-Event-ID` takes precedence over the
+   original URL. Reuse a cursor only with the matching local view.
+3. Read the [versioned frames](previews.md#consuming-updates) from
+   `agui` and `chatz` events. Each SSE ID is a Redis cursor. Ignore
+   duplicate IDs. Replace a draft when its generation changes or when
+   a `TEXT_RESET` supplies the whole text. Discard an unmatched delta
+   and reload the snapshot.
+4. A transport `reset` event clears the SSE ID and closes the stream.
+   This happens when the cursor is missing, stale or unusable, including
+   after Redis loss. Call `source.close()` in the reset listener to
+   prevent automatic reconnect with the original URL. Refresh saved
+   state before opening a new stream.
+5. Refresh on terminal events, on focus and periodically while waiting
+   for a result. The final hint can be lost. Close the subscription when
+   navigating away. Neither attaching nor closing submits a command,
+   acknowledges messages or cancels the worker.
+
+The API checks the session and conversation on every attachment. It
+[rechecks access](local-identity.md) every five seconds and closes on
+expiry, logout, revocation, archive, deletion or failed verification.
+Reads and reconnects leave idle expiry unchanged. Archived snapshots
+are readable without live data. The stream returns `409` for an archived
+conversation and `503` if Redis is unconfigured.
+
+The API flushes an initial retry interval, sends a keepalive comment
+after ten quiet seconds and disables proxy buffering. Each viewer holds
+at most one page of 32 events with a three-second write deadline. A slow
+viewer can reconnect without delaying other viewers.
 
 ## Rename and acknowledge
 
@@ -129,9 +182,7 @@ the full database value. Send them back as strings.
 
 Acknowledge only after the user views the branch. Fetching a snapshot leaves
 read markers unchanged. These endpoints start no workflows or model calls.
-The read markers stay at zero until chat writes advance them. The planned
-[live stream](design/02-conversations.md#best-effort-reconnect) uses its own
-Redis cursor. Never pass a live cursor to `/seen`.
+Only `through` represents saved changes. Never pass a Redis cursor to `/seen`.
 
 ## Errors
 

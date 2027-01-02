@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -11,20 +12,26 @@ import (
 	"github.com/rmorlok/chatz/internal/auth"
 	"github.com/rmorlok/chatz/internal/database"
 	"github.com/rmorlok/chatz/internal/id"
+	"github.com/rmorlok/chatz/internal/preview"
 )
 
+// conversationAPI serves the owner's saved chat and an optional live view.
+// PostgreSQL authorizes the request before the handler reads any preview.
 type conversationAPI struct {
-	store *database.Conversations
+	store   *database.Conversations
+	live    liveReader
+	streams context.Context // Cancelled at shutdown to detach long-lived requests.
 }
 
-// Register after the browser guard. It supplies the owner for every request
-// and checks the browser origin and CSRF proof on mutations.
-func registerConversations(r *gin.Engine, store *database.Conversations) {
-	api := conversationAPI{store: store}
+// registerConversations installs the routes after the browser guard, which
+// supplies the owner and checks the origin and CSRF proof on mutations.
+func registerConversations(streams context.Context, r *gin.Engine, store *database.Conversations, live liveReader) {
+	api := conversationAPI{store: store, live: live, streams: streams}
 	group := r.Group("/api/conversations")
 	group.POST("", api.create)
 	group.GET("", api.list)
 	group.GET("/:id", api.detail)
+	group.GET("/:id/events", api.events)
 	group.PATCH("/:id", api.rename)
 	group.POST("/:id/seen", api.seen)
 	group.POST("/:id/messages", api.sendMessage)
@@ -95,6 +102,8 @@ func (a conversationAPI) create(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"conversationId": created.ConversationID, "branchId": created.BranchID})
 }
 
+// conversationSummary includes the saved status and a link to the branch
+// with the most recent unseen change, regardless of the selected branch.
 type conversationSummary struct {
 	ID             id.ID      `json:"id"`
 	Title          string     `json:"title"`
@@ -103,13 +112,20 @@ type conversationSummary struct {
 	ArchivedAt     *time.Time `json:"archivedAt"`
 	Revision       int64      `json:"revision,string"`
 	LastBranchID   id.ID      `json:"lastBranchId"`
+	Status         string     `json:"status"`
+	Unread         bool       `json:"unread"`
+	UnreadBranchID *id.ID     `json:"unreadBranchId"`
 }
 
+// summarizeConversation gives the sidebar and the detail view the same
+// saved progress information without leaking internal execution counters.
 func summarizeConversation(item database.Conversation) conversationSummary {
 	return conversationSummary{
 		ID: item.ID, Title: item.Title, TitleSource: item.TitleSource,
 		LastActivityAt: item.LastActivityAt, ArchivedAt: item.ArchivedAt,
 		Revision: item.Revision, LastBranchID: item.LastBranchID,
+		Status: item.Status, Unread: !item.UnreadBranchID.IsNil(),
+		UnreadBranchID: optionalID(item.UnreadBranchID),
 	}
 }
 
@@ -156,16 +172,72 @@ type branchHead struct {
 	SeenThrough   int64  `json:"seenThrough,string"`
 }
 
+// chatMessage identifies a committed transcript item. A promoted input
+// keeps its client correlation key so a reconnect can replace a local echo.
 type chatMessage struct {
-	ID             id.ID     `json:"id"`
-	OriginBranchID id.ID     `json:"originBranchId"`
-	ParentID       *id.ID    `json:"parentId"`
-	Role           string    `json:"role"`
-	Content        string    `json:"content"`
-	Disposition    string    `json:"disposition"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID              id.ID     `json:"id"`
+	OriginBranchID  id.ID     `json:"originBranchId"`
+	ParentID        *id.ID    `json:"parentId"`
+	TurnID          *id.ID    `json:"turnId"`
+	ClientMessageID *string   `json:"clientMessageId"`
+	Role            string    `json:"role"`
+	Content         string    `json:"content"`
+	Disposition     string    `json:"disposition"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
+// queuedInput is an accepted prompt awaiting promotion. Its command ID
+// identifies the withdrawal target and its message ID survives promotion.
+type queuedInput struct {
+	CommandID       id.ID     `json:"commandId"`
+	CommandSeq      int64     `json:"commandSeq,string"`
+	MessageID       id.ID     `json:"messageId"`
+	ClientMessageID string    `json:"clientMessageId"`
+	BranchID        id.ID     `json:"branchId"`
+	TargetTurnID    *id.ID    `json:"targetTurnId"`
+	Content         string    `json:"content"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+// chatTurn describes the selected branch's running or most recent turn.
+// Terminal state and the safe reason code survive missed live notifications.
+type chatTurn struct {
+	ID          id.ID      `json:"id"`
+	BranchID    id.ID      `json:"branchId"`
+	InputHeadID *id.ID     `json:"inputHeadId"`
+	State       string     `json:"state"`
+	Reason      string     `json:"reason,omitempty"`
+	StartedAt   time.Time  `json:"startedAt"`
+	EndedAt     *time.Time `json:"endedAt"`
+}
+
+// chatDraft is a provisional answer. Its cursor marks the last text update
+// and may precede later status events in the conversation stream.
+type chatDraft struct {
+	BranchID     id.ID  `json:"branchId"`
+	TurnID       id.ID  `json:"turnId"`
+	ParentID     id.ID  `json:"parentId"`
+	MessageID    id.ID  `json:"messageId"`
+	GenerationID id.ID  `json:"generationId"`
+	Text         string `json:"text"`
+	StreamCursor string `json:"streamCursor"`
+}
+
+// conversationDetail keeps the durable read marker (Through) separate
+// from the optional Redis cursor used to resume best-effort delivery.
+type conversationDetail struct {
+	Conversation conversationSummary `json:"conversation"`
+	BranchID     id.ID               `json:"branchId"`
+	Branches     []branchHead        `json:"branches"`
+	Messages     []chatMessage       `json:"messages"`
+	QueuedInputs []queuedInput       `json:"queuedInputs"`
+	Turn         *chatTurn           `json:"turn"`
+	Through      int64               `json:"through,string"`
+	Draft        *chatDraft          `json:"draft,omitempty"`
+	StreamCursor string              `json:"streamCursor,omitempty"`
+}
+
+// optionalID represents an absent reference as a JSON null.
 func optionalID(value id.ID) *id.ID {
 	if value.IsNil() {
 		return nil
@@ -173,6 +245,8 @@ func optionalID(value id.ID) *id.ID {
 	return &value
 }
 
+// detail reads the authorized branch in one database snapshot. Preview
+// lookup happens after the transaction and can fail independently.
 func (a conversationAPI) detail(c *gin.Context) {
 	query, ok := conversationQuery(c, "branch")
 	if !ok {
@@ -184,27 +258,79 @@ func (a conversationAPI) detail(c *gin.Context) {
 		conversationError(c, err)
 		return
 	}
-	heads := make([]branchHead, len(snapshot.Branches))
+	result := conversationDetail{
+		Conversation: summarizeConversation(snapshot.Conversation),
+		BranchID:     snapshot.Branch.ID, Through: snapshot.Conversation.EventSeq,
+		Branches:     make([]branchHead, len(snapshot.Branches)),
+		Messages:     make([]chatMessage, len(snapshot.Messages)),
+		QueuedInputs: make([]queuedInput, len(snapshot.QueuedInputs)),
+	}
 	for i, b := range snapshot.Branches {
-		heads[i] = branchHead{
+		result.Branches[i] = branchHead{
 			ID: b.ID, HeadMessageID: optionalID(b.HeadMessageID), Revision: b.Revision,
 			LastEventSeq: b.LastEventSeq, SeenThrough: b.SeenThrough,
 		}
 	}
-	messages := make([]chatMessage, len(snapshot.Messages))
 	for i, m := range snapshot.Messages {
-		messages[i] = chatMessage{
+		result.Messages[i] = chatMessage{
 			ID: m.ID, OriginBranchID: m.OriginBranchID, ParentID: optionalID(m.ParentID),
+			TurnID: optionalID(m.TurnID), ClientMessageID: m.ClientMessageID,
 			Role: m.Role, Content: m.Content, Disposition: m.Disposition, CreatedAt: m.CreatedAt,
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"conversation": summarizeConversation(snapshot.Conversation),
-		"branchId":     snapshot.Branch.ID,
-		"branches":     heads,
-		"messages":     messages,
-		"through":      strconv.FormatInt(snapshot.Conversation.EventSeq, 10),
-	})
+	for i, input := range snapshot.QueuedInputs {
+		result.QueuedInputs[i] = queuedInput{
+			CommandID: input.CommandID, CommandSeq: input.CommandSeq,
+			MessageID: input.MessageID, ClientMessageID: input.ClientMessageID,
+			BranchID: input.BranchID, TargetTurnID: optionalID(input.TargetTurnID),
+			Content: input.Content, CreatedAt: input.CreatedAt,
+		}
+	}
+	if t := snapshot.Turn; t != nil {
+		result.Turn = &chatTurn{
+			ID: t.ID, BranchID: t.BranchID, InputHeadID: optionalID(t.InputHeadID),
+			State: t.State, Reason: t.Reason, StartedAt: t.StartedAt, EndedAt: t.EndedAt,
+		}
+	}
+	result.Draft, result.StreamCursor = a.overlay(c.Request.Context(), snapshot)
+	c.JSON(http.StatusOK, result)
+}
+
+// overlay accepts text only for the running turn on the selected branch.
+// A Redis outage or an inconsistent baseline leaves the saved view usable.
+func (a conversationAPI) overlay(ctx context.Context, saved database.ConversationSnapshot) (*chatDraft, string) {
+	if a.live == nil || saved.Conversation.ArchivedAt != nil {
+		return nil, ""
+	}
+	// Saving a response advances the head before the turn closes. Ask
+	// only for a cursor once the original input is no longer the head.
+	scope := preview.Scope{ConversationID: saved.Conversation.ID, BranchID: saved.Branch.ID}
+	if t := saved.Turn; t != nil && t.State == "running" && t.BranchID == scope.BranchID && t.InputHeadID == saved.Branch.HeadMessageID {
+		scope.TurnID = t.ID
+	}
+	live, err := a.live.Snapshot(ctx, scope)
+	if err != nil || live.Cursor == "" {
+		return nil, ""
+	}
+	d := live.Draft
+	if d == nil || scope.TurnID.IsNil() {
+		return nil, live.Cursor
+	}
+	// Never attach a suffix to a discarded prefix. Wait for a fresh
+	// snapshot if the draft disagrees with committed ancestry.
+	if d.Scope != scope || d.ParentID != saved.Branch.HeadMessageID {
+		return nil, ""
+	}
+	for _, message := range saved.Messages {
+		if message.ID == d.MessageID {
+			return nil, ""
+		}
+	}
+	return &chatDraft{
+		BranchID: d.BranchID, TurnID: d.TurnID, ParentID: d.ParentID,
+		MessageID: d.MessageID, GenerationID: d.GenerationID, Text: d.Text,
+		StreamCursor: d.Cursor,
+	}, live.Cursor
 }
 
 func (a conversationAPI) rename(c *gin.Context) {

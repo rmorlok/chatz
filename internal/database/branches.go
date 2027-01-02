@@ -3,6 +3,8 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"time"
 
 	"github.com/rmorlok/chatz/internal/id"
 )
@@ -18,14 +20,44 @@ type Branch struct {
 	SeenThrough        int64
 }
 
+// ConversationSnapshot combines every branch head with the selected
+// branch's history, queued instructions and most recent turn. All fields
+// describe the same saved version, independently of Redis delivery.
 type ConversationSnapshot struct {
 	Conversation Conversation
 	Branches     []Branch
 	Branch       Branch
 	Messages     []Message
+	QueuedInputs []QueuedInput
+	Turn         *Turn // Nil until this branch has admitted its first input.
 }
 
-// Snapshot returns all branch heads and the selected history at one event cursor.
+// QueuedInput is a saved instruction waiting for admission. CommandID
+// identifies it for withdrawal. MessageID survives promotion into history.
+type QueuedInput struct {
+	CommandID       id.ID
+	CommandSeq      int64
+	MessageID       id.ID
+	ClientMessageID string
+	BranchID        id.ID
+	TargetTurnID    id.ID // Optional turn observed when the input was sent.
+	Content         string
+	CreatedAt       time.Time
+}
+
+// Turn describes a visible run. A running or stopping turn still holds
+// the conversation's slot, even if its assistant answer is already saved.
+type Turn struct {
+	ID          id.ID
+	BranchID    id.ID
+	InputHeadID id.ID
+	State       string
+	Reason      string // Safe failure code supplied at settlement, if any.
+	StartedAt   time.Time
+	EndedAt     *time.Time
+}
+
+// Snapshot reads saved chat state without moving any read markers.
 // A URL selection overrides the preference without changing any other tab.
 func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selected id.ID) (ConversationSnapshot, error) {
 	if owner.ValidatePrefix(id.PrefixUser) != nil || conversation.ValidatePrefix(id.PrefixConversation) != nil ||
@@ -35,8 +67,8 @@ func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selec
 	var snapshot ConversationSnapshot
 	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 	err := Transaction(ctx, c.db, opts, func(tx DB) error {
-		err := tx.QueryRowContext(ctx, liveConversations+" AND c.id = $2", owner, conversation).
-			Scan(snapshot.Conversation.fields()...)
+		err := tx.QueryRowContext(ctx, conversationSummaries+" AND c.id = $2", owner, conversation).
+			Scan(snapshot.Conversation.summaryFields()...)
 		if err != nil {
 			return conversationError(err)
 		}
@@ -47,12 +79,65 @@ func (c *Conversations) Snapshot(ctx context.Context, owner, conversation, selec
 			return err
 		}
 		snapshot.Messages, err = history(ctx, tx, snapshot.Branch)
-		return err
+		if err != nil {
+			return err
+		}
+		// A concurrent admission deletes the pending row and appends its
+		// message atomically. Read both sides in this same snapshot so
+		// the instruction appears exactly once.
+		if err := snapshot.readQueue(ctx, tx); err != nil {
+			return err
+		}
+		return snapshot.readTurn(ctx, tx)
 	})
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
 	return snapshot, nil
+}
+
+// readQueue returns only withdrawable sends on the selected branch in
+// command order, including those still waiting for workflow delivery.
+func (s *ConversationSnapshot) readQueue(ctx context.Context, tx DB) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT cmd.command_id, p.command_seq, p.message_id, p.client_message_id,
+		       p.branch_id, p.target_turn_id, p.content, p.created_at
+		FROM pending_inputs p JOIN conversation_commands cmd USING (conversation_id, command_seq)
+		WHERE p.conversation_id = $1 AND p.branch_id = $2 AND p.disposition = 'queued'
+		ORDER BY p.command_seq`, s.Conversation.ID, s.Branch.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var in QueuedInput
+		if err := rows.Scan(&in.CommandID, &in.CommandSeq, &in.MessageID, &in.ClientMessageID,
+			&in.BranchID, &in.TargetTurnID, &in.Content, &in.CreatedAt); err != nil {
+			return err
+		}
+		s.QueuedInputs = append(s.QueuedInputs, in)
+	}
+	return rows.Err()
+}
+
+// readTurn prefers the active turn. Otherwise the most recent outcome
+// remains available after a missed terminal notification or a reload.
+func (s *ConversationSnapshot) readTurn(ctx context.Context, tx DB) error {
+	var turn Turn
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, branch_id, input_head_id, state, COALESCE(reason, ''), started_at, ended_at
+		FROM turns WHERE conversation_id = $1 AND branch_id = $2
+		ORDER BY (state IN ('running', 'stopping')) DESC, started_at DESC, id DESC LIMIT 1`,
+		s.Conversation.ID, s.Branch.ID).Scan(&turn.ID, &turn.BranchID, &turn.InputHeadID,
+		&turn.State, &turn.Reason, &turn.StartedAt, &turn.EndedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.Turn = &turn
+	return nil
 }
 
 // Only read branches after checking the live conversation in this transaction.
