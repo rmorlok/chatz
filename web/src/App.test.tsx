@@ -10,10 +10,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** Serve a session independently of the empty sidebar and unavailable deep link. */
 function show(path: string, session: unknown) {
-  const fetch = vi.fn(async (url: string) => url === '/auth/activity'
-    ? new Response(null, { status: 204 })
-    : Response.json(session))
+  const fetch = vi.fn(async (url: string) => {
+    if (url === '/auth/activity') return new Response(null, { status: 204 })
+    if (url.startsWith('/api/conversations?')) return Response.json({ conversations: [], nextCursor: null })
+    if (url.startsWith('/api/')) return Response.json({ error: 'conversation_not_found' }, { status: 404 })
+    return Response.json(session)
+  })
   vi.stubGlobal('fetch', fetch)
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -49,15 +53,18 @@ test.each(['/', '/chat', conversation, '/archive', '/plugins', '/chat?signedIn=t
 )
 
 test('only a server-confirmed session enables the private navigation', async () => {
+  // The private navigation appears only after the server confirms the session.
   show(conversation, signedIn)
   expect(screen.queryByRole('navigation')).toBeNull()
   await screen.findByRole('navigation')
-  expect(screen.getByRole('heading').textContent).toBe('Conversation')
+  expect(screen.getByRole('link', { name: 'New chat' }).getAttribute('href')).toBe('/chat')
+
+  // Switching panels keeps the signed-in navigation and selected route in sync.
   for (const name of ['Archive', 'Plugins', 'Chats']) {
     const link = screen.getByRole('link', { name })
     fireEvent.click(link)
     expect(link.getAttribute('aria-current')).toBe('page')
-    expect(screen.getByRole('heading').textContent).toBe(name)
+    if (name !== 'Chats') expect(screen.getByRole('heading').textContent).toBe(name)
   }
 })
 

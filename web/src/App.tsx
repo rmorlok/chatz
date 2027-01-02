@@ -1,7 +1,9 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { Archive, ChevronDown, LockKeyhole, LogOut, MessageCircle, MessagesSquare, Plug } from 'lucide-react'
-import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router'
+import { createRef, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { ChevronDown, LockKeyhole, Plug } from 'lucide-react'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { readSession, recordNavigation, returnPath, signIn, signOut, type Session } from './auth'
+import { ArchiveRoute, ChatRoute, Workspace } from './chat/Workspace'
+import type { Composition } from './chat/useSend'
 import mark from './chatz.svg'
 import illustration from './conversation.svg'
 
@@ -41,49 +43,28 @@ function SignIn({ pending, error, onClick, retry }: AuthControls & { retry: bool
   )
 }
 
-function Workspace({ pending, error, onClick }: AuthControls) {
-  return (
-    <div className="workspace">
-      <aside>
-        <Brand />
-        <nav aria-label="Workspace">
-          <NavLink to="/chat"><MessagesSquare size={19} aria-hidden />Chats</NavLink>
-          <NavLink to="/archive"><Archive size={19} aria-hidden />Archive</NavLink>
-          <NavLink to="/plugins"><Plug size={19} aria-hidden />Plugins</NavLink>
-        </nav>
-        <button className="sign-out" disabled={pending} aria-busy={pending} onClick={onClick}>
-          <LogOut size={18} aria-hidden />Sign out
-        </button>
-        {error && <p role="alert">{error}</p>}
-      </aside>
-      <main><Outlet /></main>
-    </div>
-  )
-}
-
-function EmptyPanel({ title }: { title: string }) {
-  return (
-    <section>
-      <MessageCircle aria-hidden size={36} />
-      <h1>{title}</h1>
-    </section>
-  )
-}
-
 const denied = 'We couldn’t sign you in. Check your invitation and use the invited account.'
 const unavailable = 'Sign-in is unavailable. Please try again.'
 
+/** Gate private routes on a verified session and discard account state at each identity change. */
 export function App() {
-  const { pathname, search } = useLocation()
+  const { pathname, search, key, state } = useLocation()
   const navigate = useNavigate()
   const navigation = useNavigationType()
   const [locked, setLocked] = useState(false)
   const [session, setSession] = useState<Session>()
+  // Ownership survives an inconclusive check. Only a verified session can
+  // render the workspace or supply credentials for a request.
+  const [confirmedUserId, setConfirmedUserId] = useState<string>()
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const checking = useRef<AbortController | null>(null)
   const signedIn = Boolean(session?.userId)
+  // Assigning a new chat its first URL keeps the same editor. All other
+  // navigations (even another New chat) start with an empty in-memory draft.
+  const compositionKey = navigation === 'REPLACE' ? state?.compositionKey ?? key : key
+  const composition = useMemo(() => createRef<Composition>(), [confirmedUserId, compositionKey])
 
   // A late focus response must never overwrite a newer navigation or logout.
   const checkSession = useEffectEvent(async (activity = false) => {
@@ -95,11 +76,12 @@ export function App() {
       if (activity && session?.userId && await recordNavigation(session.csrfToken, signal)) return
       const current = await readSession(signal)
       if (signal.aborted) return
-      if (session?.userId && current.userId !== session.userId) {
+      if (confirmedUserId && current.userId !== confirmedUserId) {
         // Never carry a previous account's conversation URL into a new session.
         navigate(current.userId ? '/chat' : '/', { replace: true })
       }
       if (current.userId) setError('')
+      setConfirmedUserId(current.userId)
       setSession(current)
     } catch {
       if (signal.aborted) return
@@ -141,8 +123,12 @@ export function App() {
     }
   }, [signedIn, pathname, navigation])
 
+  // During Try again the session is unset, but a draft may still belong
+  // to the last viewer. Another tab switch must supersede the retry before
+  // its older response can restore that viewer's private workspace.
+  const recheckingOwner = !!confirmedUserId && !session && pending
   useEffect(() => {
-    if (!signedIn || pending) return
+    if (!recheckingOwner && (!signedIn || pending)) return
     function visibilityChanged() {
       setLocked(true)
       if (document.hidden) checking.current?.abort()
@@ -159,7 +145,7 @@ export function App() {
       document.removeEventListener('visibilitychange', visibilityChanged)
       window.removeEventListener('focus', focused)
     }
-  }, [signedIn, pending])
+  }, [signedIn, pending, recheckingOwner])
 
   async function authenticate() {
     checking.current?.abort()
@@ -172,6 +158,8 @@ export function App() {
     try {
       if (session.userId) {
         await signOut(session.csrfToken)
+        setConfirmedUserId(undefined)
+        setSession(undefined)
       } else {
         const result = await signIn(session.csrfToken, returnPath(pathname, search))
         if (result === 'expired') {
@@ -200,7 +188,8 @@ export function App() {
     ? denied + ' If this is your first visit, reopen your invitation link.'
     : ''
   const shell = session?.userId
-    ? <Workspace key={session.userId} pending={pending} error={error} onClick={authenticate} />
+    ? <Workspace key={session.userId} csrf={session.csrfToken} pending={pending} error={error} composition={composition}
+        signOut={authenticate} onUnauthorized={() => setAttempt(value => value + 1)} />
     : <SignIn pending={pending} retry={!session && !pending} onClick={authenticate}
         error={error || callbackError} />
 
@@ -208,10 +197,11 @@ export function App() {
     <Routes>
       <Route element={shell}>
         <Route index element={<Navigate to="/chat" replace />} />
-        <Route path="chat" element={<EmptyPanel title="Chats" />} />
-        <Route path="chat/:conversationId" element={<EmptyPanel title="Conversation" />} />
-        <Route path="archive" element={<EmptyPanel title="Archive" />} />
-        <Route path="plugins" element={<EmptyPanel title="Plugins" />} />
+        <Route path="chat/:conversationId?" element={<ChatRoute key={compositionKey} />} />
+        <Route path="archive" element={<ArchiveRoute />} />
+        <Route path="plugins" element={<section className="panel"><h1>Plugins</h1>
+          <p><Plug size={18} aria-hidden /> The connector marketplace is coming soon.</p>
+        </section>} />
       </Route>
       <Route
         path="*"
