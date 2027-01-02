@@ -12,6 +12,10 @@ database:
   user: chatz
   password: {envVar: CHATZ_DB_PASSWORD}
   sslMode: disable
+redis:
+  provider: redis
+  address: {envVar: CHATZ_REDIS_ADDRESS, default: "127.0.0.1:16379"}
+  password: {envVar: CHATZ_REDIS_PASSWORD}
 oidc:
   issuer: http://oauth.local.test:8088
   clientId: chatz

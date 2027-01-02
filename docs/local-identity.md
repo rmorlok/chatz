@@ -78,7 +78,7 @@ Open the full invitation link in a private browser window and click **Sign in**.
 Chatz removes the invite fragment from the address bar. If you reload before
 signing in, reopen the original link. Enter `alice@example.test` and the
 `FIXTURE_PASSWORD` from `.local/identity/users.env`, then click **Allow access**.
-Check that **Chats** appears. Click **Sign out** and sign in again at
+Check that **New chat** appears. Click **Sign out** and sign in again at
 [the Chatz origin](http://chatz.local.test:5173/) without an invitation.
 If you reopen an invitation you already used, Chatz discards it after the
 first attempt. Select **Sign in** again to use your existing account.
@@ -99,6 +99,31 @@ npm --prefix web run build
 go build -tags web -o .local/chatz ./cmd/chatz
 CHATZ_API_ADDRESS=127.0.0.1:5173 ./scripts/local-api.sh
 ```
+
+## Send a message
+
+Keep the API and Vite running. The API helper uses the Redis address and
+password from the local stack. Start the scripted worker in a third terminal
+from the repository root. This example discovers the published ports, including
+random ports used by isolated Compose projects.
+
+```sh
+(
+  set -a
+  source .local/stack/chatz.env
+  postgres=$(docker compose port postgres 5432)
+  CHATZ_POSTGRES_PORT="${postgres##*:}"
+  CHATZ_REDIS_ADDRESS=$(docker compose port redis 6379)
+  CHATZ_TEMPORAL_ADDRESS=$(docker compose port temporal 7233)
+  CHATZ_S3_ENDPOINT="http://$(docker compose port seaweedfs 8333)"
+  .local/chatz serve worker --config config/local-services.yaml
+)
+```
+
+Select **New chat** and send a message. The first prompt names the chat.
+The worker replies with “This is a scripted response.” Open the conversation
+URL in another tab to see the same saved exchange. To try a queued message,
+stop the worker, send another prompt and restart the worker.
 
 ## Test access and chat isolation
 
@@ -123,8 +148,7 @@ through the provider's login and consent screens. It checks uninvited and
 unverified identities, a spent invite, session persistence across bootstrap,
 Bob's inability to access Alice's chat, and immediate session rejection after
 CLI revocation. It removes its own containers, volumes and temporary files
-on exit. The [conversation API](conversation-api.md) handles chat operations
-while the chat panels are placeholders.
+on exit. It exercises isolation through the [conversation API](conversation-api.md).
 
 ## Configure a different provider
 

@@ -242,7 +242,8 @@ for (const change of ['expired', 'switched']) {
       await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled()
     } else {
       await expect(page).toHaveURL('/chat')
-      await expect(page.getByRole('heading', { name: 'Chats' })).toBeVisible()
+      // A different owner lands in a fresh composer without the original transcript.
+      await expect(page.getByRole('heading', { name: 'New chat' })).toBeVisible()
     }
   })
 }

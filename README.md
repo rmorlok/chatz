@@ -15,13 +15,16 @@ To verify a clean setup automatically, run the
 It exercises the local OIDC provider, API and Vite with two accounts and a
 disposable database. No external identity, model key or host DNS edits are required.
 
-Use the [conversation API](docs/conversation-api.md) to manage private chats,
-queue messages and withdraw pending input. The [worker](docs/clients.md#command-delivery)
+Use the [chat workspace](web/README.md) to start, resume and rename private
+chats. Follow the [local worker instructions](docs/local-identity.md#send-a-message)
+to receive scripted answers. The [conversation API](docs/conversation-api.md)
+also supports withdrawing pending input. The [worker](docs/clients.md#command-delivery)
 runs one Temporal workflow per conversation. The [text agent](docs/agent.md)
 streams a scripted answer inside the worker without external credentials.
 With Redis configured, [follow live answers](docs/conversation-api.md#follow-live-answers)
 from multiple tabs. Reloading recovers the saved conversation even if
-live delivery fails. Chat, archive and plugin panels are still placeholders.
+live delivery fails. Archived chats are read-only. The Plugins panel is reserved
+for the Marketplace integration.
 
 ## Run the Go services
 

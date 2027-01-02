@@ -1,9 +1,47 @@
-# Chatz browser shell
+# Chatz workspace
 
 Open the private link from your host and choose **Sign in** with the invited account.
 For later visits, sign in from the home page or a conversation link. The workspace
 appears only after Chatz confirms a live browser session. **Sign out** ends that
-Chatz session. Chat, archive and plugin panels are placeholders for later work.
+Chatz session.
+
+## Use the workspace
+
+Select **New chat** and type a prompt or pick a starter to edit. The first
+send creates the chat and supplies its initial title. Use the pencil beside
+the title to rename it. The sidebar shows active conversations, including
+working, queued and unread indicators. Select **Load more** for older chats.
+**Archive** lists saved, read-only chats. **Plugins** is reserved for the
+Marketplace integration.
+
+The [local worker](../docs/local-identity.md#send-a-message) returns a fixed
+scripted answer. The screenshots below use fixture data to illustrate Markdown,
+streaming and concurrent chats.
+
+![A new chat with editable starters](../docs/images/chat-empty.png)
+![A live answer alongside other chats](../docs/images/chat-live.png)
+
+## Delivery and recovery
+
+The [assistant-ui adapter](src/chat/Chat.tsx) projects the
+[conversation API](../docs/conversation-api.md) into a thread. Only an
+explicit send creates work. **Retry send** reuses the original keys and
+payload if delivery is uncertain. Client and message IDs reconcile the local
+bubble with queued and saved text. Unsent text and retry keys survive a tab
+visibility check in memory for that account and route. Navigating away or
+reloading discards unsent edits.
+
+Each tab loads a snapshot before attaching its own SSE reader. A gap invalidates
+the draft and Redis cursor together. The viewer reloads saved state and backs
+off after repeated failures. Switching chats detaches the reader without
+stopping the worker. Active chats refresh on focus, completion and a five-second
+poll while work is pending. Only viewing the end of the selected branch
+acknowledges its saved version. The live context omission notice can be missed
+on reload because the API doesn't persist it in the transcript.
+
+Assistant output supports Markdown, fenced code and tables. Raw HTML is
+discarded, images show their alt text and only explicit HTTP(S) links open
+in a separate tab.
 
 The HTML entry point strips the invitation fragment before React loads. The proof
 stays in memory until the provider redirect or you leave the page. Reopen the
@@ -60,6 +98,9 @@ Browser tests use loopback ports 15173 and 14173 with a test
 upstream on 19090. These tests simulate login and logout and require no credentials
 or running Chatz processes. They check fragment removal with JavaScript modules
 delayed, denial and retry, safe deep links, logout and unbuffered event delivery.
+The [chat fixtures](tests/chat-fixture.ts) serve snapshots and real SSE responses
+through the proxy. The tests cover two viewers, missed and repeated deltas,
+cold reloads, optimistic sends, branch acknowledgements and mobile navigation.
 
 The Web workflow also runs the embedded application in both browsers with a
 signed test issuer and a fresh PostgreSQL database for each browser. It checks

@@ -12,7 +12,7 @@ body, h1, p { margin: 0; }
 a { color: var(--accent); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 
-.brand, .access, nav a {
+.brand, .access {
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
@@ -92,16 +92,6 @@ button {
 button:hover:not(:disabled) { background: #4b35b6; }
 button:disabled { color: #655f79; background: #e8e5f2; cursor: not-allowed; }
 [role="alert"] { font-size: 0.92rem; color: #963046; }
-.sign-out {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  color: var(--accent);
-  background: transparent;
-  padding: 0.8rem;
-  font-weight: 650;
-}
-.sign-out:hover:not(:disabled) { background: #eae5f9; }
 details { border-top: 1px solid #e4dfef; margin-top: 1.8rem; font-size: 0.92rem; }
 summary {
   font-weight: 700;
@@ -115,24 +105,7 @@ summary {
 summary::-webkit-details-marker { display: none; }
 details[open] svg { transform: rotate(180deg); }
 
-.workspace { min-height: 100svh; display: grid; grid-template-columns: 16rem 1fr; }
-aside { background: #f2effa; padding: 1.5rem 1rem; }
-aside .brand { padding-left: 0.75rem; }
-nav { display: grid; gap: 0.3rem; margin-top: 2rem; }
-nav a {
-  padding: 0.8rem;
-  border-radius: 0.75rem;
-  text-decoration: none;
-  color: inherit;
-  font-weight: 650;
-}
-
-nav a:hover { background: #eae5f9; }
-nav [aria-current] { color: var(--accent); background: #e4defa; }
-.workspace main, .missing { display: grid; place-content: center; text-align: center; padding: 1rem; }
-.workspace h1 { font-size: 1.7rem; }
-.workspace main svg { color: var(--accent); }
-.missing { min-height: 100svh; gap: 1.5rem; }
+.missing { display: grid; place-content: center; text-align: center; min-height: 100svh; gap: 1.5rem; }
 
 @media (max-width: 44rem) {
   .welcome main {
@@ -143,10 +116,4 @@ nav [aria-current] { color: var(--accent); background: #e4defa; }
   }
 
   .illustration { width: min(73%, 32vh); margin: auto; }
-  .workspace { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  aside { padding: 1rem 0.6rem; display: grid; grid-template-columns: 1fr auto; align-items: center; }
-  aside nav, aside [role="alert"] { grid-column: 1 / -1; }
-  .sign-out { grid-area: 1 / 2; margin: 0; }
-  nav { margin-top: 0.75rem; display: flex; justify-content: space-around; flex-wrap: wrap; }
-  nav a { font-size: 0.9rem; padding: 0.7rem 0.5rem; }
 }
