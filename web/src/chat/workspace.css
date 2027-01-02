@@ -157,6 +157,8 @@
 .workspace .markdown a { text-decoration: underline; text-underline-offset: 3px; }
 .answer-actions { margin-left: -0.5rem; margin-top: 0.55rem; }
 .progress, .thread .notice { color: var(--gray); margin: 0.94rem 0 0; font-size: 0.85rem; }
+.turn-failure { display: flex; align-items: center; flex-wrap: wrap; gap: 0.3rem; }
+.thread .turn-failure .subtle { font-weight: 700; gap: 0.35rem; background: #f0edff; }
 .progress { color: var(--purple); font-weight: 680; }
 .spin { animation: spin 1.4s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

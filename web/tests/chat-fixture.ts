@@ -16,7 +16,7 @@ export function runningDetail(): Detail {
     conversation: {
       id: conversationId, title: 'Planning our next meeting', titleSource: 'prompt', status: 'running',
       revision: '1', lastActivityAt: now, archivedAt: null, lastBranchId: branchId,
-      unread: false, unreadBranchId: null,
+      lastActiveBranchId: branchId, unread: false, unreadBranchId: null,
     },
     branchId, through, streamCursor: '103-0',
     branches: [{ id: branchId, headMessageId: promptId, revision: '1', lastEventSeq: through, seenThrough: through }],
@@ -31,6 +31,21 @@ export function runningDetail(): Detail {
       generationId: 'rsp_6bFxYQ8v3PLd0cTm', text: 'Meet on ', streamCursor: '102-0',
     },
   }
+}
+
+/** A saved assistant prefix survives interruption and must remain on its original path. */
+export function failedDetail(): Detail {
+  const detail = runningDetail()
+  const draft = detail.draft!
+  detail.messages.push({
+    ...detail.messages[0]!, id: draft.messageId, role: 'assistant', clientMessageId: null,
+    parentId: draft.parentId, content: 'Friday is a good option. I would suggest', disposition: 'failed',
+  })
+  detail.branches[0]!.headMessageId = draft.messageId
+  detail.turn!.state = detail.conversation.status = 'interrupted'
+  detail.turn!.endedAt = now
+  detail.draft = undefined
+  return detail
 }
 
 /** Serve the signed-in browser through Vite's real HTTP proxy. Tests control the

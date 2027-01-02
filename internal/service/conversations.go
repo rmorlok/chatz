@@ -36,6 +36,7 @@ func registerConversations(streams context.Context, r *gin.Engine, store *databa
 	group.POST("/:id/seen", api.seen)
 	group.POST("/:id/messages", api.sendMessage)
 	group.POST("/:id/commands/:commandId/cancel", api.cancelInput)
+	group.POST("/:id/turns/:turnId/retry", api.retryTurn)
 }
 
 func conversationError(c *gin.Context, err error) {
@@ -87,6 +88,24 @@ func (a conversationAPI) cancelInput(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// retryTurn queues a fresh turn from the original turn's saved input. Only
+// the server chooses the input and branch, so the request carries no history.
+// The receipt lets this tab select the destination even before admission.
+func (a conversationAPI) retryTurn(c *gin.Context) {
+	keys := c.Request.Header.Values("Idempotency-Key")
+	if _, ok := conversationBody(c); len(keys) != 1 || !ok {
+		conversationError(c, database.ErrInvalidConversation)
+		return
+	}
+	receipt, err := a.store.RetryTurn(c.Request.Context(), auth.Session(c).UserID,
+		id.ID(c.Param("id")), id.ID(c.Param("turnId")), keys[0])
+	if err != nil {
+		conversationError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, receipt)
+}
+
 func (a conversationAPI) create(c *gin.Context) {
 	keys := c.Request.Header.Values("Idempotency-Key")
 	body, ok := conversationBody(c, "title")
@@ -102,19 +121,20 @@ func (a conversationAPI) create(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"conversationId": created.ConversationID, "branchId": created.BranchID})
 }
 
-// conversationSummary includes the saved status and a link to the branch
-// with the most recent unseen change, regardless of the selected branch.
+// conversationSummary keeps sidebar destinations separate from the saved
+// selection so a read retry branch stays reachable without moving other tabs.
 type conversationSummary struct {
-	ID             id.ID      `json:"id"`
-	Title          string     `json:"title"`
-	TitleSource    string     `json:"titleSource"`
-	LastActivityAt time.Time  `json:"lastActivityAt"`
-	ArchivedAt     *time.Time `json:"archivedAt"`
-	Revision       int64      `json:"revision,string"`
-	LastBranchID   id.ID      `json:"lastBranchId"`
-	Status         string     `json:"status"`
-	Unread         bool       `json:"unread"`
-	UnreadBranchID *id.ID     `json:"unreadBranchId"`
+	ID                 id.ID      `json:"id"`
+	Title              string     `json:"title"`
+	TitleSource        string     `json:"titleSource"`
+	LastActivityAt     time.Time  `json:"lastActivityAt"`
+	ArchivedAt         *time.Time `json:"archivedAt"`
+	Revision           int64      `json:"revision,string"`
+	LastBranchID       id.ID      `json:"lastBranchId"`
+	LastActiveBranchID *id.ID     `json:"lastActiveBranchId"`
+	Status             string     `json:"status"`
+	Unread             bool       `json:"unread"`
+	UnreadBranchID     *id.ID     `json:"unreadBranchId"`
 }
 
 // summarizeConversation gives the sidebar and the detail view the same
@@ -124,7 +144,8 @@ func summarizeConversation(item database.Conversation) conversationSummary {
 		ID: item.ID, Title: item.Title, TitleSource: item.TitleSource,
 		LastActivityAt: item.LastActivityAt, ArchivedAt: item.ArchivedAt,
 		Revision: item.Revision, LastBranchID: item.LastBranchID,
-		Status: item.Status, Unread: !item.UnreadBranchID.IsNil(),
+		LastActiveBranchID: optionalID(item.LastActiveBranchID),
+		Status:             item.Status, Unread: !item.UnreadBranchID.IsNil(),
 		UnreadBranchID: optionalID(item.UnreadBranchID),
 	}
 }
@@ -231,6 +252,7 @@ type conversationDetail struct {
 	Branches     []branchHead        `json:"branches"`
 	Messages     []chatMessage       `json:"messages"`
 	QueuedInputs []queuedInput       `json:"queuedInputs"`
+	RetryQueued  bool                `json:"retryQueued,omitempty"` // A retry reuses an existing prompt.
 	Turn         *chatTurn           `json:"turn"`
 	Through      int64               `json:"through,string"`
 	Draft        *chatDraft          `json:"draft,omitempty"`
@@ -264,6 +286,7 @@ func (a conversationAPI) detail(c *gin.Context) {
 		Branches:     make([]branchHead, len(snapshot.Branches)),
 		Messages:     make([]chatMessage, len(snapshot.Messages)),
 		QueuedInputs: make([]queuedInput, len(snapshot.QueuedInputs)),
+		RetryQueued:  snapshot.RetryQueued,
 	}
 	for i, b := range snapshot.Branches {
 		result.Branches[i] = branchHead{

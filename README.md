@@ -17,7 +17,8 @@ disposable database. No external identity, model key or host DNS edits are requi
 
 Use the [chat workspace](web/README.md) to start, resume and rename private
 chats. Follow the [local worker instructions](docs/local-identity.md#send-a-message)
-to receive scripted answers. The [conversation API](docs/conversation-api.md)
+to receive scripted answers. You can [retry an interrupted turn](docs/conversation-api.md#retry-a-turn)
+while keeping the original answer. The [conversation API](docs/conversation-api.md)
 also supports withdrawing pending input. The [worker](docs/clients.md#command-delivery)
 runs one Temporal workflow per conversation. The [text agent](docs/agent.md)
 streams a scripted answer inside the worker without external credentials.

@@ -140,6 +140,30 @@ func TestTemporalCoordinatorReplay(t *testing.T) {
 	awaitIdle(a, first, second)
 	require.Equal(t, run.GetRunID(), wake(a, 2).GetRunID())
 
+	// Retry a saved segment in the same workflow. Repeated signals must
+	// produce one answer on the new branch and leave the source untouched.
+	source, err := store.Snapshot(ctx, owner, a.ConversationID, a.BranchID)
+	require.NoError(t, err)
+	retry, err := store.RetryTurn(ctx, owner, a.ConversationID, source.Turn.ID, "retry")
+	require.NoError(t, err)
+	for range 2 {
+		require.Equal(t, run.GetRunID(), wake(a, retry.CommandSeq).GetRunID())
+	}
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		fork, err := store.Snapshot(ctx, owner, a.ConversationID, retry.BranchID)
+		require.NoError(check, err)
+		require.NotNil(check, fork.Turn)
+		require.Equal(check, retry.TurnID, fork.Turn.ID)
+		require.Equal(check, "complete", fork.Turn.State)
+		require.Len(check, fork.Messages, 4)
+		require.Equal(check, source.Messages[:3], fork.Messages[:3])
+		require.NotEqual(check, source.Messages[3].ID, fork.Messages[3].ID)
+		require.Equal(check, reply, fork.Messages[3].Content)
+	}, 10*time.Second, 25*time.Millisecond)
+	original, err := store.Snapshot(ctx, owner, a.ConversationID, a.BranchID)
+	require.NoError(t, err)
+	require.Equal(t, source.Messages, original.Messages)
+
 	replayer := worker.NewWorkflowReplayer()
 	replayer.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: relay.WorkflowName})
 	for conversation, run := range runs {

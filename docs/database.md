@@ -63,6 +63,10 @@ starting its services. Repeating the command at the same version is safe.
 The API and worker require exactly one clean version row matching the newest
 embedded migration.
 
+When introducing migration 5, drain the old workers, apply the migration,
+then start the updated workers before enabling the new API. Older workers
+reject unknown commands and would discard an accepted retry.
+
 If startup fails, inspect the version and check the schema owner and grants.
 A dirty version requires an operator to investigate the failed migration,
 verify which changes committed and repair or restore the database before
@@ -109,10 +113,18 @@ or stopping turn holds the slot across all branches. Keep provider, Temporal,
 Redis and storage calls outside the transaction.
 
 `SendMessage` reserves the message ID and saves the pending input with its
-command receipt. The command row also serves as the wake-up record. Both
-`SendMessage` and `CancelInput` advance `command_seq`, `event_seq` and the
-branch's `last_event_seq` on success. The branch head and history revision
-stay unchanged until admission. Replaying a receipt leaves all counters alone.
+command receipt. The command row also serves as the wake-up record. Sends,
+withdrawals and explicit retries advance `command_seq`, `event_seq` and the
+destination branch's `last_event_seq` on acceptance. Replaying a receipt
+leaves all counters alone.
+
+`RetryTurn` reserves a fresh turn and returns its branch immediately. It
+walks the source ancestry to the saved segment's parent or the last applicable
+instruction. A turn with no messages of its own can inherit its input from
+an earlier turn. If the head moved or earlier work could move it, acceptance
+creates a fork at that instruction. Otherwise the existing branch is safe.
+The retry command stores these IDs without copying the prompt into
+`pending_inputs`. Migration 5 indexes outstanding commands in queue order.
 
 `LeaseCommands` claims just the row at the conversation's committed
 `command_seq` when it is due and ahead of `applied_through`. One wake-up
@@ -129,15 +141,17 @@ coordinator again if commands remain unapplied. Only reconciliation advances
 
 `Reconcile` applies up to 32 consecutive commands under the conversation
 lock. Invalid commands receive a rejection. A sequence gap rolls back the
-page. When caught up and idle, it selects the oldest queued input across
-branches and reserves turn and assistant message IDs in the activity result.
+page. When caught up and idle, it selects the oldest queued send or retry
+across branches. The activity result reserves an assistant message ID
+and uses the retry's turn ID or allocates one for a new send.
 
 Even after reconciliation, `CancelInput` can withdraw a queued input.
 `StartTurn` takes the same lock, checks access, epochs, head, command
-watermark and queue position, then consumes the input, appends the user
-message and starts the turn in one transaction. The receipt survives both
-withdrawal and admission. A retry can identify an earlier promotion by its
-message and turn IDs.
+watermark and queue position, then starts the turn in one transaction.
+For a send it consumes the queued input and appends the user message.
+For a retry it checks the reserved head and leaves the transcript alone.
+The new answer can only append to that head. A redelivered admission
+checks the command's recorded disposition and turn identity.
 
 Reserve an `AssistantSegment` with a new message ID and the turn's expected
 parent before dispatch. Reuse it on retry. `AssistantSaved` checks for a

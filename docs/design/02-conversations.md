@@ -76,7 +76,9 @@ Implement the [login protocol](01-architecture.md#invitations-and-browser-login)
 
 A new conversation and its empty branch commit together. No workflow runs until the first message. Derive the initial title locally from the first prompt's first meaningful line, strip formatting and truncate safely. A user rename sets `title_source=manual` and takes precedence. This avoids a second paid call for the title.
 
-List active and archived conversations separately. Keyset-page by `(last_activity_at DESC, id DESC)` with corresponding partial indexes on `owner_id` and visibility. Advance activity on meaningful input and answers, never per token. Use turn state, queued inputs and later open approvals to show progress. Mark a completion unread until a viewer actually acknowledges it. Refresh the sidebar on focus, terminal events and a lightweight conditional list poll for other conversations. A branch with unseen work links to that branch.
+List active and archived conversations separately. Keyset-page by `(last_activity_at DESC, id DESC)` with corresponding partial indexes on `owner_id` and visibility. Advance activity on meaningful input and answers, never per token. Use turn state, queued inputs and later open approvals to show progress. Mark a completion unread until a viewer actually acknowledges it. Refresh the sidebar on focus, terminal events and a lightweight conditional list poll for other conversations.
+
+Sidebar links prioritize the latest unseen branch. Once all branches have been read, resume the branch with the greatest positive `last_event_seq` so the user can reopen a retry and its follow-ups. Pass the branch in the URL when it differs from the saved preference. Reading a branch leaves the saved preference and other tabs' selections unchanged.
 
 ### Execution and delivery
 

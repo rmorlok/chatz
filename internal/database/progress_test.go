@@ -38,6 +38,7 @@ func TestSavedConversationProgress(t *testing.T) {
 	// up. Each branch sees its own queue and the shared history.
 	initial := snapshot(root.ID, "idle", id.Nil)
 	require.Nil(t, initial.Turn)
+	require.Equal(t, id.Nil, initial.Conversation.LastActiveBranchID)
 	first := queuePrompt(t, c, owner, root, "first")
 	second := queuePrompt(t, c, owner, root, "second")
 	other := queuePrompt(t, c, owner, fork, "other")
@@ -55,10 +56,12 @@ func TestSavedConversationProgress(t *testing.T) {
 		require.False(t, in.CreatedAt.IsZero())
 	}
 
-	// Acknowledging just the newest branch reveals earlier unread work.
+	// Acknowledging the newest branch reveals earlier unread work while
+	// the fork remains the most recent destination for a caught-up reader.
 	_, err = c.MarkSeen(ctx, owner, chat, fork.ID, queued.Conversation.EventSeq)
 	require.NoError(t, err)
 	seen := snapshot(fork.ID, "queued", root.ID)
+	require.Equal(t, fork.ID, seen.Conversation.LastActiveBranchID)
 	require.Len(t, seen.QueuedInputs, 1)
 	require.Equal(t, other.MessageID, seen.QueuedInputs[0].MessageID)
 
@@ -71,6 +74,7 @@ func TestSavedConversationProgress(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, started)
 	active := snapshot(root.ID, "running", root.ID)
+	require.Equal(t, root.ID, active.Conversation.LastActiveBranchID)
 	require.Len(t, active.Messages, 2)
 	require.Equal(t, first.MessageID, active.Messages[1].ID)
 	require.Len(t, active.QueuedInputs, 1)

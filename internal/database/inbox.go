@@ -13,7 +13,7 @@ const commandPageSize = 32
 
 // applyCommands records the outcome of the next consecutive page under the
 // conversation lock and returns its last sequence. The API already changed
-// the queue when it accepted each send or withdrawal. Check those effects
+// the queue when it accepted each send, retry or withdrawal. Check those effects
 // against the receipts without reading prompts into the workflow.
 //
 // A malformed command gets a recorded rejection so later commands can
@@ -35,6 +35,16 @@ func applyCommands(ctx context.Context, tx DB, conversation id.ID, appliedThroug
 					AND c.target_ids->>'turnId' IS NOT DISTINCT FROM p.target_turn_id
 					AND c.receipt @> jsonb_build_object('messageId', p.message_id,
 						'commandId', c.command_id, 'commandSeq', c.command_seq::text) THEN 'queued'
+				WHEN c.kind = 'retry' AND c.disposition = 'pending' AND p.message_id IS NULL
+					AND c.target_ids->>'turnId' ~ '^trn_[0-9A-Za-z]{16}$'
+					AND c.receipt @> jsonb_build_object('turnId', c.target_ids->>'turnId',
+						'branchId', c.target_ids->>'branchId', 'commandId', c.command_id,
+						'commandSeq', c.command_seq::text)
+					AND EXISTS (SELECT FROM branches b JOIN turns original USING (conversation_id)
+						WHERE b.conversation_id = c.conversation_id AND b.id = c.target_ids->>'branchId'
+						AND b.head_message_id = c.target_ids->>'inputHeadId'
+						AND original.id = c.target_ids->>'sourceTurnId'
+						AND original.state NOT IN ('running', 'stopping')) THEN 'queued'
 				WHEN c.kind = 'cancel' AND c.disposition = 'pending' AND c.receipt = '{}' AND p.message_id IS NULL
 					AND target.kind = 'send' AND target.disposition = 'cancelled'
 					AND target.command_seq < c.command_seq

@@ -97,6 +97,40 @@ For both operations, retry a lost response with the original key and input.
 The server replays the result, even for a send that was later withdrawn.
 Reusing a key for a different request in the same conversation returns `409`.
 
+## Retry a turn
+
+Send `POST /api/conversations/{id}/turns/{turnId}/retry` with a new
+`Idempotency-Key` and an empty body or `{}`. Use the ID of a terminal turn
+(`failed`, `interrupted`, `cancelled` or `complete`). The server returns
+`202` once the retry is queued. The receipt identifies the **new** turn
+and its destination branch.
+
+```json
+{
+  "commandId": "cmd_Va8nZ2we4qJ7Ky9P",
+  "commandSeq": "2",
+  "turnId": "trn_x7Cq5Gm2L9paB4Vr",
+  "branchId": "brn_Q5mW3pR8tH2zN6kL"
+}
+```
+
+Use the same key and original URL to recover a lost receipt. The server
+returns the same IDs without starting another turn. A running or stopping
+source turn returns `409`, as does a different key while a retry of that
+turn is queued, running or stopping.
+
+The server reuses the saved input. For a saved answer, including a partial
+answer, the new branch starts at the answer's parent. The original branch
+keeps the answer. If no answer was saved, the retry uses the latest
+applicable user instruction or the turn's input head. The retry reuses
+an unchanged branch after a lost preview. If the branch advanced or has
+earlier work that could advance it, the retry forks at that input.
+No second copy of the prompt is appended.
+
+Read `GET /api/conversations/{id}?branch={branchId}` using the returned ID
+in the initiating tab. The retry leaves `lastBranchId` and other tabs'
+selections unchanged.
+
 ## List and resume
 
 - `GET /api/conversations?limit=30` returns active chats. Set `archived=true`
@@ -107,10 +141,14 @@ Reusing a key for a different request in the same conversation returns `409`.
   ends the list. Each summary includes `id`, `title`, `titleSource`,
   `lastActivityAt`, `archivedAt`, `revision` and `lastBranchId`.
   `status` shows `archived`, an active `running` or `stopping` turn,
-  `queued` input, the latest terminal state or `idle`, in that order.
+  `queued` input or retry, the latest terminal state or `idle`, in that order.
   `unread` is true if any branch has unseen saved changes.
   `unreadBranchId` links to the most recently changed unseen branch
   and is null when all have been seen.
+  `lastActiveBranchId` identifies the branch with the latest saved event
+  even after that event has been read. It is null before the first event.
+  The sidebar opens `unreadBranchId` first, then `lastActiveBranchId`,
+  falling back to the saved preference in `lastBranchId`.
 - `GET /api/conversations/{id}` resumes the saved branch. Add `?branch={branchId}`
   for a specific tab without changing the saved selection. The response contains
   the `conversation` summary, selected `branchId`, all `branches`, the selected
@@ -125,6 +163,9 @@ Reusing a key for a different request in the same conversation returns `409`.
   order. Each entry has `commandId`, `commandSeq`, `messageId`,
   `clientMessageId`, `branchId`, nullable `targetTurnId`, `content` and
   `createdAt`. Match a local echo by ID to avoid displaying it twice.
+- `retryQueued` is present and true while a retry awaits admission on the
+  selected branch. Its prompt is already in `messages`, so there is no
+  corresponding entry in `queuedInputs`.
 - `turn` describes the selected branch's active or latest turn. It is
   null until the first admission. Fields are `id`, `branchId`,
   `inputHeadId`, `state`, optional safe failure `reason`, `startedAt`
